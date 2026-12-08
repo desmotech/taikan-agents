@@ -23,8 +23,9 @@ ENV PATH="/opt/venv/bin:${PATH}"
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 RUN pip install --no-cache-dir websockets -e "/opt/hermes-agent[slack,mcp,anthropic,cron,pty]"
-# Supervisor-side read-only database gateway (scripts/db_gateway.py).
-RUN pip install --no-cache-dir "psycopg[binary]==3.3.10"
+# Supervisor-side read-only database gateway (scripts/db_gateway.py), and Sentry
+# for it and for eng's agent monitoring plugin (plugins/observability/sentry).
+RUN pip install --no-cache-dir "psycopg[binary]==3.3.10" "sentry-sdk==3.0.2"
 
 
 FROM python:3.11-slim
@@ -60,6 +61,9 @@ RUN useradd --system --uid 10001 --user-group --home-dir /data --no-create-home 
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hermes-agent /opt/hermes-agent
+# Bundled-plugin location: root-owned and read-only to the agent. Loading is
+# still opt-in per bot through config.yaml plugins.enabled.
+COPY plugins/observability/sentry /opt/hermes-agent/plugins/observability/sentry
 
 WORKDIR /app
 COPY scripts/entrypoint.sh scripts/release-client.py scripts/mobile-client.py scripts/cost_guard.py scripts/db_gateway.py scripts/runtime_policy.py /app/scripts/

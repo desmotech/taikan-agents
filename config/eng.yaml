@@ -38,36 +38,73 @@ model:
 # Sentry OAuth credentials persist on the volume. Render uses a read-only API key.
 # taikan is the production API's agent endpoint: it can only propose writes
 # for a platform admin to approve in the admin app, and read their status.
+#
+# Every advertised tool schema is sent with every model call, so the large
+# servers carry an allowlist (tools.include: exact MCP tool names). A tool a
+# server adds later stays hidden until it is listed here. resources/prompts:
+# false drops Hermes's generated resource and prompt tools. See docs/ENG.md.
 mcp_servers:
   sentry:
     url: "https://mcp.sentry.dev/mcp"
     auth: oauth
     enabled: true
     timeout: 120
+    tools:
+      include: [whoami, find_organizations, find_teams, find_projects, find_releases, get_release_details,
+                get_issue_details, get_issue_activity, get_issue_breadcrumbs, get_issue_tag_values,
+                get_issue_user_reports, get_event_stacktrace, get_event_attachment, search_issues,
+                search_issue_events, find_related_issues, search_errors, search_logs, search_traces,
+                search_metrics, search_profiles, search_attributes, get_trace_details, get_span_details,
+                get_profile, get_profile_details, get_sentry_resource, update_issue]
+      resources: false
+      prompts: false
   linear:
     url: "https://mcp.linear.app/mcp"
     headers:
       Authorization: "Bearer ${LINEAR_API_KEY}"
     enabled: true
     timeout: 120
+    tools:
+      include: [list_issues, get_issue, save_issue, list_comments, save_comment, extract_images,
+                list_projects, get_project, list_milestones, get_milestone, list_cycles,
+                list_issue_labels, list_issue_statuses, get_issue_status, list_teams, get_team,
+                list_users, get_user]
+      resources: false
+      prompts: false
   github:
     url: "https://api.githubcopilot.com/mcp/"
     headers:
       Authorization: "Bearer ${GITHUB_TOKEN}"
     enabled: true
     timeout: 120
+    tools:
+      include: [get_me, search_repositories, search_code, search_commits, search_issues, search_pull_requests,
+                get_file_contents, list_branches, list_commits, get_commit, list_tags, get_tag, list_releases,
+                get_latest_release, get_release_by_tag, get_label, list_issues, issue_read, list_pull_requests,
+                pull_request_read, create_branch, create_or_update_file, push_files, create_pull_request,
+                update_pull_request, update_pull_request_branch, merge_pull_request, pull_request_review_write,
+                add_comment_to_pending_review, add_reply_to_pull_request_comment, add_issue_comment]
+      resources: false
+      prompts: false
   posthog:
     url: "https://mcp.posthog.com/mcp?readonly=true"
     headers:
       Authorization: "Bearer ${POSTHOG_API_KEY}"
     enabled: true
     timeout: 120
+  # Reads only. list_environment_variables is left out: it returns secret values.
   render:
     url: "https://mcp.render.com/mcp"
     headers:
       Authorization: "Bearer ${RENDER_API_KEY}"
     enabled: true
     timeout: 120
+    tools:
+      include: [list_workspaces, get_selected_workspace, select_workspace, list_projects, list_services,
+                get_service, list_deploys, get_deploy, list_events, list_logs, list_log_label_values,
+                get_metrics, list_postgres_instances, get_postgres, list_key_value, get_key_value]
+      resources: false
+      prompts: false
   # Read-only production Postgres, served by the supervisor (scripts/db_gateway.py),
   # which alone holds the credential. Present only when TAIKAN_DB_READONLY_URL is set.
   # Hermes does not interpolate URLs, so the port is fixed there.
@@ -127,6 +164,11 @@ auxiliary:
 
 curator:
   enabled: false
+
+# Sentry Agent Monitoring, shipped in the image (plugins/observability/sentry).
+# Inert unless SENTRY_DSN is set. See docs/ENG.md.
+plugins:
+  enabled: [observability/sentry]
 
 mcp:
   auto_reload_on_config_change: false

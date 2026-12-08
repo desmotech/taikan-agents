@@ -1,0 +1,14 @@
+name: sentry
+version: "1.0.0"
+description: "Sentry Agent Monitoring for Hermes: one invoke_agent span per turn with chat and execute_tool children, grouped by session into Sentry Conversations. Inert unless SENTRY_DSN is set."
+author: Taikan
+hooks:
+  - pre_llm_call
+  - pre_api_request
+  - post_api_request
+  - api_request_error
+  - pre_tool_call
+  - post_tool_call
+  - post_llm_call
+  - on_session_end
+  - on_session_finalize

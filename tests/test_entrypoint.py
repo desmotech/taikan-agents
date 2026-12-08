@@ -193,6 +193,20 @@ class EntrypointTests(unittest.TestCase):
                 self.assertFalse(self.driver.launched())
                 self.assertNotIn("fake-db-secret", result.stdout + result.stderr)
 
+    def test_sentry_dsn_reaches_eng_and_narrow_bots_refuse_it(self):
+        dsn = "https://fake-public-key@o0.ingest.de.sentry.io/1"
+        result = self.driver.run(SENTRY_DSN=dsn)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SENTRY_DSN", self.driver.environment_names())
+        self.assertNotIn(dsn, result.stdout + result.stderr)
+        release = {"BOT": "release", "TAIKAN_RELEASE_API_URL": "https://example.invalid",
+                   "TAIKAN_RELEASE_ASSISTANT_TOKEN": "fake-release"}
+        for settings in (release, self.MOBILE):
+            with self.subTest(bot=settings["BOT"]):
+                result = self.driver.run(**settings, SENTRY_DSN=dsn)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refuses unexpected privileged variable SENTRY_DSN", result.stderr)
+
     def test_github_token_reaches_gh_and_git_and_is_revoked_when_removed(self):
         # Hermes strips GITHUB_TOKEN from terminal commands; gh/git need a stored copy.
         hosts = self.driver.home / ".config/gh/hosts.yml"

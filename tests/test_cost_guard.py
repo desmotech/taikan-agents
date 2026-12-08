@@ -56,6 +56,36 @@ class CostGuardTests(unittest.TestCase):
         self.assertEqual(self.driver.generation_calls()[0]["max_tokens"], 16384)
         self.assertEqual(self.driver.generation_calls()[0]["service_tier"], "standard_only")
 
+    # What Hermes's session-title generator sends through the guard (pinned
+    # Hermes, auxiliary title_generation on Haiku), prompt text shortened.
+    TITLE_REQUEST = {
+        "model": "claude-haiku-4-5", "max_tokens": 16384, "temperature": 0.3, "stream": True,
+        "system": "You name chat sessions. Reply with JSON only: {\"title\": \"...\"}",
+        "messages": [{"role": "user", "content": "Why is checkout failing after the deploy?"}],
+        "output_config": {"format": {"type": "json_schema", "schema": {
+            "type": "object", "properties": {"title": {"type": "string"}},
+            "required": ["title"], "additionalProperties": False}}},
+    }
+
+    def test_title_generation_with_a_json_schema_format_is_forwarded_and_accounted(self):
+        status, _, _ = self.driver.post(self.TITLE_REQUEST)
+        self.assertEqual(status, 200)
+        [body] = self.driver.generation_calls()
+        self.assertEqual(body["output_config"], self.TITLE_REQUEST["output_config"])
+        self.assertEqual(self.driver.rows(), [("claude-haiku-4-5", 1500)])
+
+    def test_other_output_configurations_are_refused(self):
+        schema = self.TITLE_REQUEST["output_config"]["format"]["schema"]
+        for config in ({"format": {"type": "text"}}, {"format": {"type": "json_schema"}},
+                       {"format": {"type": "json_schema", "schema": schema, "extra": 1}},
+                       {"format": "json"}, {"effort": "high", "task_budget": 1000}, "high"):
+            with self.subTest(config=config):
+                status, body, _ = self.driver.post({**self.TITLE_REQUEST, "output_config": config})
+                self.assertEqual(status, 400)
+                self.assertIn("Unsupported output configuration", body)
+        self.assertEqual(self.driver.post({"output_config": {"effort": "high"}})[0], 200)
+        self.assertEqual(len(self.driver.generation_calls()), 1)
+
     def test_unknown_model_paid_tools_and_api_routes_are_blocked(self):
         for updates in ({"model": "unreviewed-model"}, {"speed": "fast"},
                         {"tools": [{"type": "web_search_20250305", "name": "web_search"}]},

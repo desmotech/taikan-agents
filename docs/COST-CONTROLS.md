@@ -100,6 +100,9 @@ guard:
 - forces the standard service tier, refusing batch, fast and priority modes;
 - refuses provider-hosted paid server tools;
 - clamps `max_tokens` to 16,384;
+- accepts `output_config` only with adaptive-thinking `effort` and a
+  `json_schema` response `format` (Hermes's session-title call uses one; it
+  constrains the answer's shape and is billed as ordinary tokens);
 - records each completed call's usage and USD cost.
 
 Images and documents in messages are allowed; they are accounted like any
@@ -119,7 +122,9 @@ cache reads at 0.1x. Each call logs one metadata-only line:
 [cost-guard] usd=<this call> today_usd=<UTC day total> model=<model id>
 ```
 
-No prompts, completions or keys are written anywhere.
+The guard writes no prompts, completions or keys anywhere. Separately, eng's
+Sentry agent monitoring sends prompts and responses to Sentry when
+`SENTRY_DSN` is set; see [ENG.md](ENG.md#sentry-agent-monitoring).
 
 ## Reading recorded spend
 

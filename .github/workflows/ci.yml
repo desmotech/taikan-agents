@@ -45,7 +45,7 @@ jobs:
       - name: Validate agent assets and Compose deployment
         run: python scripts/validate.py
       - name: Check Python syntax
-        run: python -m compileall -q scripts tests
+        run: python -m compileall -q scripts tests plugins
       - name: Exercise gateways without credentials or network, and the database gateway against Postgres
         env:
           TAIKAN_DB_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
@@ -80,7 +80,7 @@ jobs:
             test -s /app/souls/eng.md
             test -s /app/config/eng.yaml
             test -s /etc/ssl/certs/ca-certificates.crt
-            python -c "import anthropic, mcp, slack_bolt, slack_sdk, uvicorn"
+            python -c "import anthropic, mcp, sentry_sdk, slack_bolt, slack_sdk, uvicorn"
             python -c "import psycopg; assert psycopg.pq.__impl__ == \"binary\", psycopg.pq.__impl__; print(\"psycopg\", psycopg.__version__, \"libpq\", psycopg.pq.version())"
             cd /app/scripts && python -c "import db_gateway"
           '

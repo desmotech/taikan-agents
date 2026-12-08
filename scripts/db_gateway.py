@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import threading
 import time
+from urllib.parse import quote
 
 import psycopg
 from psycopg import pq
@@ -211,6 +212,83 @@ def describe(conn, sql):
     return [result.fname(i).decode(encoding) for i in range(result.nfields)]
 
 
+def scrub(value, secrets):
+    """Copy of an event or span with every secret substring replaced, at any depth."""
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[redacted]")
+        return value
+    if isinstance(value, dict):
+        return {scrub(k, secrets): scrub(v, secrets) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub(v, secrets) for v in value]
+    return value
+
+
+class Monitoring:
+    """Optional Sentry reporting of tool calls and failures; inert until enabled.
+
+    Only the MCP integration runs: this process is the root supervisor, which
+    also holds the provider key, so nothing else is instrumented and stack
+    locals are never sent. Every event and span passes through scrub() with the
+    database URL, its password and the gateway token before it leaves.
+    """
+
+    def __init__(self):
+        self.sdk = None
+
+    def enable(self, env, secrets, transport=None):
+        """(enabled, reason); a failure leaves the gateway running without Sentry."""
+        dsn = (env.get("SENTRY_DSN") or "").strip()
+        if not dsn:
+            return False, "SENTRY_DSN is not set"
+        secrets = sorted({s for raw in secrets if raw for s in (raw, quote(raw, safe=""))}, key=len, reverse=True)
+        release = (env.get("GIT_COMMIT_SHA") or "").strip()
+        try:
+            import sentry_sdk
+            from sentry_sdk.integrations.mcp import MCPIntegration
+
+            options = dict(
+                dsn=dsn, environment="production", server_name=(env.get("BOT") or "eng"),
+                release=release if release and release != "unknown" else None,
+                traces_sample_rate=1.0, default_integrations=False, integrations=[MCPIntegration()],
+                data_collection={"mcp": {"inputs": True, "outputs": True}, "stack_frame_variables": False},
+                before_send=lambda event, _hint: scrub(event, secrets),
+                before_send_span=lambda span, _hint: scrub(span, secrets),
+                send_client_reports=False,
+            )
+            if transport is not None:
+                options["transport"] = transport
+            sentry_sdk.init(**options)
+        except Exception as exc:
+            return False, type(exc).__name__
+        self.sdk = sentry_sdk
+        return True, None
+
+    def fail_span(self, error_type):
+        """Mark the MCP integration's tools/call span as failed."""
+        if self.sdk is None:
+            return
+        try:
+            span = self.sdk.get_current_span()
+            if span is not None:
+                span.status = "error"
+                span.set_attribute("error.type", error_type)
+        except Exception:
+            pass
+
+    def capture(self, exc):
+        if self.sdk is None:
+            return
+        try:
+            self.sdk.capture_exception(exc)
+        except Exception:
+            pass
+
+
+monitoring = Monitoring()
+
+
 class Gateway:
     def __init__(self, params, audit, statement_timeout_ms=STATEMENT_TIMEOUT_MS):
         self.params = {**params, "application_name": APPLICATION_NAME}
@@ -246,16 +324,18 @@ class Gateway:
     def call(self, tool, work, sql=None, limit=None):
         """Run work() -> (text, rows, truncated); audit the outcome before returning it."""
         started = time.monotonic()
-        text, rows, truncated, error = None, None, False, None
+        text, rows, truncated, error, kind = None, None, False, None, None
         try:
             text, rows, truncated = work()
         except GatewayError as exc:
-            error = str(exc)
+            error, kind = str(exc), "gateway_refusal"
         except psycopg.Error as exc:
             state = f" (SQLSTATE {exc.sqlstate})" if exc.sqlstate else ""
             error = self.redact(str(exc).strip()) + state
+            kind = f"postgres_{exc.sqlstate}" if exc.sqlstate else f"postgres_{type(exc).__name__}"
         except Exception as exc:
-            error = f"Internal gateway error: {type(exc).__name__}"
+            error, kind = f"Internal gateway error: {type(exc).__name__}", "internal_error"
+            monitoring.capture(exc)
         record = {"tool": tool, "sql": sql, "limit": limit, "rows": rows,
                   "bytes": size(text) if text is not None else 0, "truncated": truncated,
                   "duration_ms": round((time.monotonic() - started) * 1000), "error": error}
@@ -263,7 +343,11 @@ class Gateway:
             self.audit.write(record)
         except OSError as exc:
             print(f"[db-gateway] audit write failed: {type(exc).__name__}; result withheld", flush=True)
+            monitoring.fail_span("audit_unavailable")
+            monitoring.capture(exc)
             raise GatewayError("Audit log unavailable; the result was withheld.") from None
+        if kind is not None:
+            monitoring.fail_span(kind)
         if error is not None:
             raise GatewayError(error)
         return text
@@ -449,9 +533,12 @@ def serve(app, port=PORT, ready_timeout=10):
     return server, thread
 
 
-def start(url, audit_dir, token, port=PORT):
+def start(url, audit_dir, token, port=PORT, env=None):
     """Supervisor entry: ConfigError for a misconfigured credential, else (running or None, reason)."""
     params = connection_settings(url)
+    # Before build_app: the MCP integration instruments servers created after init.
+    enabled, reason = monitoring.enable(env or {}, (url, params.get("password"), token))
+    print(f"[db-gateway] Sentry monitoring {'on' if enabled else 'off: ' + reason}", flush=True)
     try:
         app = build_app(Gateway(params, AuditLog(audit_dir)), token)
     except (ImportError, OSError) as exc:
