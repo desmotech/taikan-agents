@@ -1,28 +1,63 @@
 #!/usr/bin/env bash
-# Deploy one bot to the taikan-agents box from a commit that is on origin/main and
-# passed CI. Ships `git archive` of that commit, so uncommitted files never deploy
-# and the box needs no GitHub credential.
+# Deploy to the taikan-agents box by hand. Ships `git archive` of a commit that
+# is on origin/main and passed CI, then hands it to that commit's
+# scripts/autodeploy.sh on the box, which builds and restarts. Uncommitted files
+# never deploy.
 #
 # Usage: scripts/deploy.sh <bot> [--restart|--stop]
-#   (none)      ship HEAD, rebuild, and start the bot if its env file enables it
-#   --restart   restart the running container without shipping or rebuilding
-#   --stop      stop the bot; it stays stopped across reboots until the next deploy
+#        scripts/deploy.sh --status
+#        scripts/deploy.sh --install-autodeploy [--enable]
+#   <bot>         ship HEAD, rebuild, and restart <bot> now if its env file enables
+#                 it; other running bots restart onto it once idle
+#   --restart     restart the running container without shipping or rebuilding
+#   --stop        stop the bot; it stays stopped across reboots and autodeploys
+#                 until the next `scripts/deploy.sh <bot>`
+#   --status      deployed commit, pending restarts, timer state, each bot's commit
+#   --install-autodeploy  install or refresh the autodeploy runner and systemd
+#                 units from HEAD and prompt for the GitHub token; the timer
+#                 stays off unless --enable is given
 # Env:   AGENTS_HOST  ssh alias of the box   (default: taikan-agents)
 #        AGENTS_ROOT  layout root on the box (default: /srv/taikan-agents)
 set -euo pipefail
+usage() {
+  echo "usage: $0 <bot> [--restart|--stop] | --status | --install-autodeploy [--enable]" >&2
+  exit 1
+}
 BOT="${1:-}"; MODE="${2:-}"
-[[ -n "$BOT" ]] || { echo "usage: $0 <bot> [--restart|--stop]" >&2; exit 1; }
+[[ -n "$BOT" ]] || usage
 cd "$(dirname "$0")/.."
-[[ -f "souls/$BOT.md" ]] || { echo "error: unknown bot '$BOT'" >&2; exit 1; }
 HOST="${AGENTS_HOST:-taikan-agents}"
 ROOT="${AGENTS_ROOT:-/srv/taikan-agents}"
 compose() { ssh "$HOST" "cd '$ROOT/repo' && AGENTS_ROOT='$ROOT' $*"; }
 
+case "$BOT" in
+  --status)
+    [[ -z "$MODE" ]] || usage
+    exec ssh "$HOST" "AGENTS_ROOT='$ROOT' '$ROOT/autodeploy/autodeploy.sh' status" ;;
+  --install-autodeploy)
+    case "$MODE" in --enable|"") ;; *) usage ;; esac
+    [[ -z "$(git status --porcelain -- scripts/autodeploy.sh deploy)" ]] \
+      || { echo "error: commit scripts/autodeploy.sh and deploy/ first; the box installs HEAD" >&2; exit 1; }
+    echo "==> installing autodeploy from $(git rev-parse --short HEAD) on $HOST"
+    read -rs -p "GitHub token (fine-grained, desmotech/taikan-agents only, read-only; empty = keep): " TOKEN; echo
+    # The token is the first line on ssh stdin, ahead of the archive; it is
+    # never an argument or a file on this machine.
+    { printf '%s\n' "$TOKEN"; git archive --format=tar HEAD scripts/autodeploy.sh deploy; } \
+      | ssh "$HOST" "set -euo pipefail
+        IFS= read -r token
+        d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT
+        tar -x -C \"\$d\"
+        printf '%s\n' \"\$token\" | AGENTS_ROOT='$ROOT' bash \"\$d/scripts/autodeploy.sh\" install $MODE"
+    exit ;;
+  -*) usage ;;
+esac
+
+[[ -f "souls/$BOT.md" ]] || { echo "error: unknown bot '$BOT'" >&2; exit 1; }
 case "$MODE" in
   --restart) compose docker compose restart "$BOT"; exit ;;
   --stop)    compose docker compose stop "$BOT"; exit ;;
   "") ;;
-  *) echo "usage: $0 <bot> [--restart|--stop]" >&2; exit 1 ;;
+  *) usage ;;
 esac
 
 [[ -z "$(git status --porcelain)" ]] || { echo "error: commit or stash local changes first" >&2; exit 1; }
@@ -34,20 +69,10 @@ CI="$(gh run list --repo desmotech/taikan-agents --commit "$SHA" --workflow CI \
   --json conclusion --jq '.[0].conclusion // "missing"')"
 [[ "$CI" == success ]] || { echo "error: CI for $SHA is '$CI', not success" >&2; exit 1; }
 
-echo "==> shipping $SHA to $HOST:$ROOT/repo"
-git archive --format=tar "$SHA" | ssh "$HOST" "set -e
-  mkdir -p '$ROOT/env' '$ROOT/data/$BOT'
-  chmod 700 '$ROOT/env'
-  rm -rf '$ROOT/repo.new' && mkdir '$ROOT/repo.new'
-  tar -x -C '$ROOT/repo.new'
-  rm -rf '$ROOT/repo' && mv '$ROOT/repo.new' '$ROOT/repo'"
-
-if ssh "$HOST" "grep -qx 'TAIKAN_AGENT_ENABLED=true' '$ROOT/env/$BOT.env' 2>/dev/null"; then
-  echo "==> building and starting $BOT"
-  compose GIT_COMMIT_SHA="$SHA" docker compose up -d --build "$BOT"
-else
-  # unless-stopped would restart a disabled bot's clean exit forever; build only.
-  echo "==> $BOT is not enabled in $ROOT/env/$BOT.env: building only"
-  compose GIT_COMMIT_SHA="$SHA" docker compose build "$BOT"
-  compose docker compose stop "$BOT" >/dev/null 2>&1 || true
-fi
+echo "==> shipping $SHA to $HOST:$ROOT"
+git archive --format=tar "$SHA" | ssh "$HOST" "set -euo pipefail
+  mkdir -p '$ROOT/autodeploy'; chmod 700 '$ROOT/autodeploy'
+  t=\$(mktemp '$ROOT/autodeploy/ship.XXXXXX'); trap 'rm -f \"\$t\" \"\$t.sh\"' EXIT
+  cat > \"\$t\"
+  tar -xOf \"\$t\" scripts/autodeploy.sh > \"\$t.sh\"
+  AGENTS_ROOT='$ROOT' bash \"\$t.sh\" deploy --sha '$SHA' --bot '$BOT' --tar \"\$t\""

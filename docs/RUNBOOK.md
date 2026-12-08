@@ -8,7 +8,7 @@
 
 For the founder. Hermes commands were checked against the Hermes docs; see
 `RESEARCH.md` for sources. Hosting commands match `scripts/bootstrap.sh`,
-`scripts/deploy.sh`, and `scripts/logs.sh`.
+`scripts/deploy.sh`, `scripts/autodeploy.sh`, and `scripts/logs.sh`.
 
 ## The box
 
@@ -19,9 +19,11 @@ unattended-upgrades), 4 GB swap, Hetzner Backups on. Rebuilding or deleting
 the server wipes its local disk.
 
 ```
-/srv/taikan-agents/repo          deployed tree, replaced on each deploy
-/srv/taikan-agents/env/<bot>.env secrets, 0600, written by scripts/bootstrap.sh
-/srv/taikan-agents/data/<bot>    the bot's /data: memories, sessions, OAuth tokens, usage ledger
+/srv/taikan-agents/repo           deployed tree, replaced on each deploy
+/srv/taikan-agents/env/<bot>.env  secrets, 0600, written by scripts/bootstrap.sh
+/srv/taikan-agents/data/<bot>     the bot's /data: memories, sessions, OAuth tokens, usage ledger
+/srv/taikan-agents/autodeploy.env autodeploy's GitHub token, 0600; never mounted into a container
+/srv/taikan-agents/autodeploy/    autodeploy runner, lock and deployed-commit records, 0700
 ```
 
 `compose.yaml` (project `taikan-agents`) has one service per bot, image
@@ -60,13 +62,128 @@ editing souls or config.
 
 ## GitHub CI and deployment
 
-The deployment path is GitHub → Actions → `scripts/deploy.sh`. The `CI` workflow
-runs on pull requests and every push to `main`. It validates the fleet assets,
-tests the entrypoint with fake credentials and isolated state, builds the actual
-Dockerfile, and checks that Slack, MCP, and Anthropic dependencies import.
-It does not connect to Slack, call a model, or deploy. Nothing deploys on push.
+The `CI` workflow runs on pull requests and every push to `main`. It validates
+the fleet assets, tests the entrypoint and the deploy script with fake
+credentials and isolated state, builds the actual Dockerfile, and checks that
+Slack, MCP, and Anthropic dependencies import. It does not connect to Slack,
+call a model, or deploy. No deploy credential belongs in GitHub Actions.
 
-To deploy a bot:
+One script on the box, `scripts/autodeploy.sh`, swaps the deployed tree,
+builds the image, and starts, restarts or stops bots. Two things drive it:
+
+- **Autodeploy**, a systemd timer on the box, follows green `main` once it is
+  enabled. Merging updates the bots that are already running.
+- **`scripts/deploy.sh <bot>`**, run from a laptop, ships a commit and
+  restarts one bot right away. Use it to start a bot for the first time, to
+  start one again after `--stop`, or to deploy while autodeploy is off.
+
+Neither one enables a bot. Only `TAIKAN_AGENT_ENABLED=true` in its env file
+does, and only a manual deploy starts a stopped bot.
+
+### What autodeploy does
+
+Every 5 minutes the timer asks GitHub for the newest commit on `main` and that
+commit's `CI` run. It acts only when the run is completed with `success` and
+the commit is not the one already deployed. It does not look at older commits.
+When it acts:
+
+1. It downloads the commit's tarball and swaps it into
+   `/srv/taikan-agents/repo`. A failed or incomplete download leaves the
+   deployed tree untouched.
+2. A change that touches only documentation (`docs/**`, `README.md` and other
+   top-level `*.md` files) is recorded as deployed, with no rebuild and no
+   restart. `souls/*.md` is not documentation, because it changes how a bot
+   behaves.
+3. Otherwise it builds `taikan-agents:latest` once and queues a restart for
+   every running bot whose env file has `TAIKAN_AGENT_ENABLED=true`. A running
+   bot that is no longer enabled is stopped. A disabled bot exits at boot and
+   `unless-stopped` would restart it forever. A stopped bot stays stopped.
+4. A queued bot restarts only when it is between turns. Hermes rewrites
+   `/data/.hermes/gateway_state.json` whenever a turn starts or ends. When it
+   reads `"gateway_state": "running"` with `active_agents` above 0, a Slack
+   turn, cron job or API run is in flight. A missing or unreadable file counts
+   as idle. A busy bot is checked again on every run. If it is still busy 60
+   minutes after its restart was queued, the next run restarts it anyway.
+   Hermes tells the user the turn was interrupted and resumes it on their next
+   message. Change the limit with `AUTODEPLOY_MAX_DEFER_MINUTES=<minutes>` in
+   `/srv/taikan-agents/autodeploy.env`. The idle check and the restart are a
+   few seconds apart, so a message that arrives in that gap is interrupted the
+   same way.
+5. Once nothing is left to restart, the commit is recorded as deployed.
+
+Only one deploy runs at a time. A timer run skips while another deploy holds
+the lock, and a manual deploy waits for it. A failed run exits non-zero and
+logs to journald, and the next run retries it. A failed build is rebuilt
+rather than recorded. If `/srv/taikan-agents/env/eng.env` has
+`SLACK_BOT_TOKEN` and `SLACK_HOME_CHANNEL`, every restart and the first
+occurrence of each failure are posted to eng's home channel. Without them,
+nothing is posted.
+
+The timer runs `/srv/taikan-agents/autodeploy/autodeploy.sh`, which every
+deploy replaces with that commit's `scripts/autodeploy.sh`. Changes to
+`deploy/*.service` or `deploy/*.timer` take effect only after running
+`scripts/deploy.sh --install-autodeploy` again.
+
+### Set up autodeploy
+
+1. Saar creates the token. Go to GitHub → Settings → Developer settings →
+   Personal access tokens → Fine-grained tokens → Generate new token.
+   - Resource owner: `desmotech`
+   - Repository access: Only select repositories → `desmotech/taikan-agents`
+   - Repository permissions: **Contents: Read-only**, **Actions: Read-only**.
+     **Metadata: Read-only** is added automatically.
+   - Expiration: the longest that `desmotech` allows. Put the renewal date in
+     your calendar, because an expired token fails every run and posts one
+     failure notice.
+
+   If `desmotech` requires approval for fine-grained tokens, approve it under
+   the organization's Settings → Personal access tokens → Pending requests.
+2. From a checkout whose HEAD contains `scripts/autodeploy.sh` and `deploy/`,
+   run `scripts/deploy.sh --install-autodeploy` and paste the token at the
+   hidden prompt. The token travels only over ssh stdin, and an empty answer
+   keeps the stored one. This installs the runner and both units and leaves
+   the timer **off**. Run it again to rotate the token or refresh the units.
+3. Enable the timer only after `main` contains the Hetzner deployment (this
+   script, `compose.yaml` and `deploy/`). Until then `main` still holds the
+   Railway setup, and enabling the timer would deploy it:
+
+   ```sh
+   ssh taikan-agents systemctl enable --now taikan-agents-autodeploy.timer
+   ```
+
+   `scripts/deploy.sh --install-autodeploy --enable` does the same and also
+   refuses when no token is stored.
+
+### Pause autodeploy
+
+```sh
+ssh taikan-agents systemctl disable --now taikan-agents-autodeploy.timer   # pause
+ssh taikan-agents systemctl enable --now taikan-agents-autodeploy.timer    # resume
+```
+
+A run that has already started finishes. While autodeploy is paused, deploy
+by hand. Restarts that were queued before the pause stay queued until the
+timer runs again.
+
+### See what is deployed
+
+`scripts/deploy.sh --status` prints:
+
+- the deployed commit
+- the staged commit, which is in `repo/` and has a built image
+- bots waiting for an idle restart, and how long they have waited
+- the last failure
+- the timer state
+- each container's state and its `GIT_COMMIT_SHA`
+
+To see the run history and the next run:
+
+```sh
+ssh taikan-agents journalctl -u taikan-agents-autodeploy -n 50 --no-pager
+ssh taikan-agents systemctl list-timers taikan-agents-autodeploy.timer
+```
+
+### Deploy a bot by hand
 
 1. `scripts/bootstrap.sh <bot>` prompts for its secrets (hidden; empty keeps
    the current value) and merges them into `/srv/taikan-agents/env/<bot>.env`
@@ -75,21 +192,23 @@ To deploy a bot:
 2. After the [cost-control prerequisites](COST-CONTROLS.md), enable it:
    `ssh taikan-agents`, edit that file to `TAIKAN_AGENT_ENABLED=true`.
 3. Merge the change to `main` and wait for a green `CI` run on that commit.
-4. From a clean checkout at that commit, `scripts/deploy.sh <bot>`. It refuses
-   a dirty tree, a HEAD not on `origin/main`, or a SHA whose `CI` run is not
-   `success` (checked with `gh`). It ships `git archive` of HEAD to
-   `/srv/taikan-agents/repo` (the box holds no GitHub credential), then runs
-   `docker compose up -d --build <bot>` if the env file enables it. Otherwise it
-   builds only and keeps the bot stopped: a disabled bot exits 0, and
-   `unless-stopped` would restart it forever.
+4. From a clean checkout at that commit, run `scripts/deploy.sh <bot>`. It
+   refuses a dirty tree, a HEAD not on `origin/main`, or a SHA whose `CI` run
+   is not `success` (checked with `gh`). It ships `git archive` of HEAD over
+   ssh and runs that commit's `scripts/autodeploy.sh deploy` on the box. That
+   swaps in the tree, builds, and restarts `<bot>` immediately, even
+   mid-turn, if its env file enables it. Otherwise it builds only and keeps
+   the bot stopped. Other running, enabled bots restart once idle under the
+   rules above.
 5. Inspect the boot with `scripts/logs.sh <bot> -n 100` and, for eng, perform
    [the activation checks](ENG.md#activation-checks).
 
 `scripts/deploy.sh <bot> --restart` restarts the container without shipping or
-rebuilding. `--stop` stops it; it stays stopped across reboots until the next
-deploy. No deploy credential belongs in GitHub Actions.
+rebuilding. `--stop` stops it. A stopped bot stays stopped across reboots and
+autodeploys until the next `scripts/deploy.sh <bot>`.
 
-Run the fast checks locally with Python 3.11 or newer:
+Run the fast checks locally with Python 3.11 or newer. The deploy-script tests
+run on Linux only and are skipped elsewhere:
 
 ```sh
 python -m pip install -r requirements-ci.txt
@@ -99,7 +218,9 @@ python -m unittest discover -s tests -v
 
 ## Change a soul and ship it
 
-Edit `souls/<bot>.md`, merge, wait for green CI, `scripts/deploy.sh <bot>`.
+Edit `souls/<bot>.md`, merge, and wait for green CI. With autodeploy on, the
+bot restarts on the new soul at its next idle moment, within about 5 minutes
+of green CI. Otherwise run `scripts/deploy.sh <bot>`.
 The entrypoint copies the new file over `SOUL.md` on boot. Confirm with
 `scripts/logs.sh <bot> -n 50` and look for `Installed SOUL.md and config.yaml`.
 Same for `config/<bot>.yaml`. No `hermes` command is needed.
@@ -223,7 +344,8 @@ Manage, in the bot's shell: `hermes cron list|pause <id>|resume <id>|run <id>|re
 ## Logs and a stuck gateway
 
 - Stream: `scripts/logs.sh eng`. Last 200 lines: `scripts/logs.sh eng -n 200`.
-  Build output prints during `scripts/deploy.sh`.
+  Build output prints during `scripts/deploy.sh`; autodeploy's goes to
+  `journalctl -u taikan-agents-autodeploy`.
 - Hermes' own logs are in its `/data`:
   `ssh taikan-agents tail -n 100 /srv/taikan-agents/data/eng/.hermes/logs/gateway.log`
   (secrets are redacted there by Hermes).
@@ -286,8 +408,8 @@ is thrown away on the next deploy and is not what Git says you run. Instead:
 2. Update the Dockerfile's `HERMES_GIT_REF` default, `scripts/bootstrap.sh`, and
    `.env.example` together. Update the verified commit assertion in Dockerfile
    and scripts/validate.py, then pass scripts/verify_runtime.py in the image.
-   Merge after approval and wait for CI to build the new runtime, then
-   `scripts/deploy.sh <bot>`.
+   Merge after approval and wait for CI to build the new runtime. Autodeploy
+   then ships it, or run `scripts/deploy.sh <bot>`.
 3. After it boots, in the bot's shell: `hermes config check`, and if it
    reports new options, `hermes config migrate`.
    Note: `config.yaml` is overwritten from Git on the next boot, so copy any
@@ -309,9 +431,10 @@ Reconcile those totals against the Console's own usage rather than trusting
 either alone. The Hetzner server and other paid services are separate.
 
 To stop a bot: `scripts/deploy.sh <bot> --stop`. It stays stopped across
-reboots until the next deploy; also set `TAIKAN_AGENT_ENABLED=false` in its
-env file so a later deploy builds without starting it. Revoke the agent's
-dedicated provider key if spend is still at risk.
+reboots and autodeploys until the next `scripts/deploy.sh <bot>`. Also set
+`TAIKAN_AGENT_ENABLED=false` in its env file so a later deploy builds without
+starting it. Revoke the agent's dedicated provider key if spend is still at
+risk.
 
 Keep `/srv/taikan-agents/data/<bot>`: it holds evidence, memory, OAuth state
 and the recorded usage history. Deleting the usage record loses history and
