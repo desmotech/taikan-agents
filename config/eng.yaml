@@ -36,6 +36,8 @@ model:
 # SLACK_ALLOWED_USERS and SLACK_HOME_CHANNEL. See docs/ENG.md for activation.
 # MCP configuration is not proof of a live connection. Test each integration.
 # Sentry OAuth credentials persist on the volume. Render uses a read-only API key.
+# taikan is the production API's agent endpoint: it can only propose writes
+# for a platform admin to approve in the admin app, and read their status.
 mcp_servers:
   sentry:
     url: "https://mcp.sentry.dev/mcp"
@@ -75,6 +77,12 @@ mcp_servers:
       Authorization: "Bearer ${TAIKAN_DB_MCP_TOKEN}"
     enabled: true
     timeout: 60
+  taikan:
+    url: "https://api.taikan.fit/agent/mcp"
+    headers:
+      Authorization: "Bearer ${TAIKAN_AGENT_KEY}"
+    enabled: true
+    timeout: 120
 
 # Enforced fleet policy; eng's per-message limits are the fleet maxima.
 # See docs/COST-CONTROLS.md. 40 calls per message, then Hermes summarizes and

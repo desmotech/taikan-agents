@@ -220,7 +220,7 @@ refuse_privileged_variables() {
   local other_bot="$1"
   for key in $(compgen -e); do
     case "$key" in
-      EXPO_TOKEN|APPLE_*|ASC_*|GOOGLE_*|GCP_*|FIREBASE_*|GITHUB_TOKEN|GH_TOKEN|DATABASE_URL|PGPASSWORD|POSTGRES_*|TAIKAN_DB_*|RAILWAY_API_TOKEN|RAILWAY_TOKEN|RENDER_*|R2_*|CLOUDFLARE_*|AWS_*|SENTRY_*|LINEAR_*|POSTHOG_*|$other_bot)
+      EXPO_TOKEN|APPLE_*|ASC_*|GOOGLE_*|GCP_*|FIREBASE_*|GITHUB_TOKEN|GH_TOKEN|DATABASE_URL|PGPASSWORD|POSTGRES_*|TAIKAN_DB_*|RAILWAY_API_TOKEN|RAILWAY_TOKEN|RENDER_*|R2_*|CLOUDFLARE_*|AWS_*|SENTRY_*|LINEAR_*|POSTHOG_*|TAIKAN_AGENT_KEY|$other_bot)
         if [[ -n "${!key:-}" ]]; then
           echo "[bootstrap] ERROR: ${BOT} bot refuses unexpected privileged variable ${key}." >&2
           exit 1
