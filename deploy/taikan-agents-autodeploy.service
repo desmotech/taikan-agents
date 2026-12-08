@@ -1,0 +1,18 @@
+# Installed by `scripts/deploy.sh --install-autodeploy`; see docs/RUNBOOK.md.
+# The runner is the copy of scripts/autodeploy.sh that the last deploy left in
+# /srv/taikan-agents/autodeploy, so it exists even while repo/ is being swapped.
+[Unit]
+Description=Deploy the newest green main of desmotech/taikan-agents
+Documentation=https://github.com/desmotech/taikan-agents/blob/main/docs/RUNBOOK.md#continuous-deployment
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=AGENTS_ROOT=/srv/taikan-agents HOME=/root
+ExecStart=/srv/taikan-agents/autodeploy/autodeploy.sh run
+# A cold image build takes several minutes; restarts never wait inside a run.
+TimeoutStartSec=1h
+PrivateTmp=yes
+NoNewPrivileges=yes

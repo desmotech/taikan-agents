@@ -23,8 +23,9 @@ contract; [the config](../config/eng.yaml) declares its integrations.
 - 40 model calls per Slack message, ending in a summary checkpoint Saar
   resumes with `continue`. No local dollar cap: the Anthropic workspace
   spending limit is the only one. See [cost controls](COST-CONTROLS.md).
-- CI validation and image build checks before an explicit `scripts/deploy.sh`.
-  Follow [the deployment setup](RUNBOOK.md#github-ci-and-deployment).
+- CI validation and image build checks before any deploy. Autodeploy redeploys
+  eng only while it is running and enabled, and waits for it to be idle. See
+  [the deployment setup](RUNBOOK.md#github-ci-and-deployment).
 
 These are repository changes. Live credentials, Slack delivery, MCP access,
 scheduled jobs, and deployed behavior have not been verified by this change.

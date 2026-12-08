@@ -164,8 +164,8 @@ the full 120,000-token window.
 ## Verification before reactivation
 
 1. Keep `TAIKAN_AGENT_ENABLED=false`, the bot stopped, and the old key
-   revoked while reviewing/building. Nothing deploys on push; deployment is
-   only an explicit `scripts/deploy.sh`.
+   revoked while reviewing/building. Autodeploy redeploys only bots that are
+   running and enabled; enabling a bot and starting a stopped one stay explicit.
 2. Run the offline test suite and the real-image compatibility smoke check.
    These tests use fake upstream responses and cannot spend model credits.
 3. **Set and verify the Anthropic workspace spending limit.** It is now the

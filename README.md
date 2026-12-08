@@ -37,7 +37,8 @@ is never touched.
 ```
 souls/      one SOUL.md per agent          -> ${HERMES_HOME}/SOUL.md
 config/     one config.yaml per agent      -> ${HERMES_HOME}/config.yaml
-scripts/    bootstrap/deploy/logs plus restricted release and mobile clients and entrypoint
+scripts/    bootstrap/deploy/logs, box-side autodeploy, restricted release and mobile clients, entrypoint
+deploy/     systemd service and timer for autodeploy on the box
 fastlane/   App Store and Play lanes for the mobile bot (run via scripts/mobile-client.py)
 docs/       RESEARCH.md RUNBOOK.md UNVERIFIED.md
 Dockerfile  upstream's, plus COPY souls/, config/, fastlane/, and a pinned fastlane install
@@ -56,19 +57,29 @@ decisions, the verified findings and the 2026-09-28 productive-eng limits.
 ## Daily use
 
 GitHub Actions checks every pull request and push to `main`: shell/Python
-syntax, agent YAML and soul assets, gateway startup/access controls, and the
-Docker image with its Slack, MCP, and Anthropic dependencies. No production
-credentials are needed in GitHub.
+syntax, agent YAML and soul assets, gateway startup/access controls, the deploy
+script, and the Docker image with its Slack, MCP, and Anthropic dependencies.
+No production credentials are needed in GitHub.
 
-Deployment is explicit. After explicit reactivation approval, write the bot's
-secrets with `scripts/bootstrap.sh <bot>`, enable it in its env file on the box,
-merge to `main`, wait for green CI, then run `scripts/deploy.sh <bot>`. Nothing
-deploys on push. See [the deployment setup](docs/RUNBOOK.md#github-ci-and-deployment).
+Activation is explicit. After explicit reactivation approval, write the bot's
+secrets with `scripts/bootstrap.sh <bot>`, enable it in its env file on the
+box, merge to `main`, wait for green CI, then start it with
+`scripts/deploy.sh <bot>`.
+
+After that, merging ships itself once autodeploy is enabled. Every 5 minutes a
+timer on the box deploys the newest commit on `main` once its CI run is green.
+It restarts each running, enabled bot when that bot is between turns, or after
+waiting 60 minutes at most. Documentation-only commits are recorded without a
+restart. Autodeploy never starts a stopped bot. See
+[the deployment setup](docs/RUNBOOK.md#github-ci-and-deployment).
 
 ```
-scripts/deploy.sh eng           # ships HEAD (on origin/main, CI green) and rebuilds
+scripts/deploy.sh eng           # ship HEAD (on origin/main, CI green), rebuild, restart eng now
+scripts/deploy.sh --status      # deployed commit, pending restarts, each bot's commit
 scripts/logs.sh eng             # stream logs
 scripts/deploy.sh eng --restart # kick a stuck gateway
+scripts/deploy.sh eng --stop    # stop eng; autodeploy leaves it stopped
+ssh taikan-agents systemctl disable --now taikan-agents-autodeploy.timer  # pause autodeploy
 ```
 
 The Dockerfile pins Hermes, and compose builds with that default, so the box
