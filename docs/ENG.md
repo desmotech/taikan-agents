@@ -14,7 +14,8 @@ contract; [the config](../config/eng.yaml) declares its integrations.
 
 - A soul that owns investigation, recommendations, local fixes, verification,
   and incident follow-through, with concise Slack communication.
-- Sentry, Linear, GitHub, PostHog, and Render MCP entries.
+- Sentry, Linear, GitHub, PostHog, and Render MCP entries, plus `prod`: a
+  read-only production database gateway run by the supervisor.
 - Slack credential prompts for every agent. The entrypoint requires Slack
   tokens and an explicit owner allowlist, and strips legacy platform variables.
 - Opus 5 for requested engineering work; no automatic digest or monitoring.
@@ -97,6 +98,7 @@ no fallback to another chat platform.
 | PostHog | `POSTHOG_API_KEY` must be a personal key with access restricted to Taikan, not the ingestion/project key. The endpoint uses `readonly=true`. Verify project identity and a bounded aggregate query. |
 | Render | Remote MCP at `https://mcp.render.com/mcp`, `Authorization: Bearer ${RENDER_API_KEY}`. Create the key in Render account settings, scoped to the Taikan workspace with the "Read only" preset. Verify workspace identity and one service/log read. |
 | GitHub | `GITHUB_TOKEN`, read-only repository content and Actions access. The MCP sends it as a header. Hermes strips it from terminal commands, so on boot the entrypoint stores it in `~/.config/gh/hosts.yml` (0600) and points git's `https://github.com` credential helper at `gh`; `gh` and `git clone` then work from the terminal. Removing the variable deletes the stored copy on the next boot. Verify the target repo and one CI run. |
+| Production database (`prod`) | `TAIKAN_DB_READONLY_URL`, the `agent_ro` role only. The root supervisor keeps it and serves `db_query`, `db_explain`, `db_schema` and `db_activity` on `127.0.0.1:18765`; Hermes authenticates with a per-boot `TAIKAN_DB_MCP_TOKEN` and never sees the URL. See [production database](#production-database). Verify `db_schema()` and one bounded `db_query`. |
 
 Render needs no CLI in the agent image. Sentry needs an OAuth login in the
 running bot's Hermes profile; its token lands in eng's `/data`:
@@ -120,8 +122,47 @@ approval to deploy, restart, or change production credentials.
 Render's MCP also has a `query_render_postgres` tool. It connects with the
 database owner credential and only wraps the query in a read-only transaction.
 The read-only key should not grant Postgres connection info, but that is
-unverified; eng must not rely on that tool. Production database access for
-eng is not wired: eng cannot query the database.
+unverified; eng must not rely on that tool. Eng reads the database only
+through `prod`.
+
+### Production database
+
+Set the URL with `scripts/bootstrap.sh eng` (hidden prompt). It is a libpq URL
+for the read-only `agent_ro` role (see `docs/runbooks/agent-db-access.md` in the
+Taikan repository), with the real Render host so TLS routing and verification work:
+
+```text
+postgresql://agent_ro:<password>@dpg-dbcpb7ei0phs73fjdrr0-a.frankfurt-postgres.render.com:5432/taikan?sslmode=verify-full&sslrootcert=system
+```
+
+Percent-encode reserved characters in the password (`$` in particular, which
+Compose interpolates in env files). Never give eng the owner role's URL.
+
+Boot behavior:
+
+- Only `BOT=eng` may carry the variable; any other bot refuses to start.
+- A set URL that is not parseable, lacks a host, user or database, or does not
+  use `sslmode=verify-full` refuses startup: a credential that silently
+  disables the tool, or connects without certificate checks, is worse than a
+  loud failure. `sslrootcert=system` is resolved to the image's CA bundle,
+  because the OpenSSL bundled with psycopg has no system trust store.
+- If the gateway cannot load or listen, eng boots without the `prod` tools and
+  the log says why (`[db-gateway] disabled: …`). Without the URL the tools are
+  simply absent.
+
+Each call opens a new connection, runs `BEGIN READ ONLY` with a 15 s statement
+timeout and 5 s lock timeout, then rolls back and closes. The gateway refuses
+to run if the role is a superuser, can create roles or databases, owns a table
+or can write one. `db_query` accepts exactly one statement (the extended query
+protocol makes Postgres reject several), returns at most 1,000 rows (default
+200), and caps output at 40,000 bytes, flagging `truncated` and the reason. At
+most two calls run at once, leaving one of `agent_ro`'s three connections free.
+Every call, including failures, is audited; see
+[the runbook](RUNBOOK.md#production-database-audit-log).
+
+The token reaches Hermes's environment, so eng's terminal could call the
+gateway directly. That grants nothing beyond the tools and is audited the same
+way; the database credential itself stays in the supervisor.
 
 Sources: [Render MCP](https://render.com/docs/mcp-server),
 [PostHog authentication and read-only mode](https://posthog.com/docs/model-context-protocol/faq),

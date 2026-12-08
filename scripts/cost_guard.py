@@ -277,7 +277,11 @@ class Handler(BaseHTTPRequestHandler):
                 gate.account(model, usage)
 
 
-def child_environment(env, token, port):
+DB_URL = "TAIKAN_DB_READONLY_URL"
+DB_TOKEN = "TAIKAN_DB_MCP_TOKEN"
+
+
+def child_environment(env, token, port, extra=None):
     result = dict(env)
     # Other provider keys would allow alternate model routes around the gate.
     forbidden = ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -293,7 +297,39 @@ def child_environment(env, token, port):
     for k in ("LLM_MODEL", "OPENAI_BASE_URL", "HERMES_DUMP_REQUESTS", "HERMES_MAX_ITERATIONS",
               "CONTEXT_COMPRESSION_ENABLED", "CONTEXT_COMPRESSION_THRESHOLD", "CONTEXT_COMPRESSION_MODEL"):
         result.pop(k, None)
+    # The database credential stays with the supervisor; Hermes gets only the
+    # gateway token this boot issued, never one inherited from the env file.
+    result.pop(DB_URL, None)
+    result.pop(DB_TOKEN, None)
+    result.update(extra or {})
     return result
+
+
+def start_db_gateway(env, audit_dir):
+    """Variables Hermes needs for the read-only database tools; empty when they are off.
+
+    A set but misconfigured credential refuses startup. A gateway that cannot
+    load or listen leaves the bot running without the tools.
+    """
+    if not env.get(DB_URL):
+        return {}
+    if env.get("BOT") != "eng":
+        raise Denied(f"Only the eng bot may carry {DB_URL}.")
+    try:
+        import db_gateway
+    except ImportError as exc:
+        print(f"[db-gateway] disabled: {type(exc).__name__}: {exc}", flush=True)
+        return {}
+    token = secrets.token_hex(32)
+    try:
+        server, reason = db_gateway.start(env[DB_URL], audit_dir, token)
+    except db_gateway.ConfigError as exc:
+        raise Denied(str(exc))
+    if server is None:
+        print(f"[db-gateway] disabled: {reason}", flush=True)
+        return {}
+    print(f"[db-gateway] read-only database tools on 127.0.0.1:{db_gateway.PORT}", flush=True)
+    return {DB_TOKEN: token}
 
 
 AGENT_USER = "hermes"
@@ -310,22 +346,33 @@ def agent_identity():
     return entry.pw_uid, entry.pw_gid
 
 
+def private_directory(path):
+    """Create a supervisor-only directory inside the agent-owned volume."""
+    # The agent owns /data; never follow a link it may have put in our place.
+    if path.is_symlink():
+        path.unlink()
+    path.mkdir(mode=0o700, exist_ok=True)
+    path.chmod(0o700)
+
+
 def hand_over_volume(root, uid, gid, keep):
-    """Give the agent its volume, except the supervisor's own directory.
+    """Give the agent its volume, except the supervisor's own directories.
 
     Runs every boot: older volumes, and files an operator writes as root
     (for example over `docker compose exec`), would otherwise be unreadable to
     Hermes. Only mismatched entries are changed; links are never followed.
     """
+    keep = {Path(p) for p in keep}
     def own(path):
         st = os.lstat(path)
         if (st.st_uid, st.st_gid) != (uid, gid):
             os.chown(path, uid, gid, follow_symlinks=False)
     own(root)
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if Path(dirpath, d) != keep]
+        dirnames[:] = [d for d in dirnames if Path(dirpath, d) not in keep]
         for name in dirnames + filenames:
-            own(Path(dirpath, name))
+            if Path(dirpath, name) not in keep:
+                own(Path(dirpath, name))
 
 
 def main():
@@ -335,22 +382,22 @@ def main():
     # HOME is the volume root (/data); HERMES_HOME lives inside it.
     data = Path(os.environ.get("HERMES_HOME", "/data/.hermes")).parent
     guard_dir = data / "cost-guard"
+    audit_dir = data / "db-audit"
     identity = agent_identity()
     data.mkdir(parents=True, exist_ok=True)
-    # The agent owns /data; never follow a link it may have put in our place.
-    if guard_dir.is_symlink():
-        guard_dir.unlink()
-    guard_dir.mkdir(mode=0o700, exist_ok=True)
+    for path in (guard_dir, audit_dir):
+        private_directory(path)
     if identity:
-        hand_over_volume(data, *identity, keep=guard_dir)
-        os.chown(guard_dir, 0, 0, follow_symlinks=False)
-        guard_dir.chmod(0o700)
+        hand_over_volume(data, *identity, keep=(guard_dir, audit_dir))
+        for path in (guard_dir, audit_dir):
+            os.chown(path, 0, 0, follow_symlinks=False)
     ledger = Ledger(guard_dir / "usage.sqlite3")
     server = LocalServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     server.token = "taikan-local-" + secrets.token_hex(32)
     server.gate = Gate(ledger, AnthropicUpstream(key))
-    env = child_environment(os.environ, server.token, server.server_port)
+    database = start_db_gateway(os.environ, audit_dir)
+    env = child_environment(os.environ, server.token, server.server_port, database)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     user = dict(user=identity[0], group=identity[1], extra_groups=[]) if identity else {}
     child = subprocess.Popen(["/bin/bash", sys.argv[1], "--guarded"], env=env, start_new_session=True, **user)

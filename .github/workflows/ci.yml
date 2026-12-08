@@ -18,6 +18,16 @@ jobs:
     name: Validate configuration and gateway
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      # Disposable server for the database gateway's integration tests.
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -36,7 +46,9 @@ jobs:
         run: python scripts/validate.py
       - name: Check Python syntax
         run: python -m compileall -q scripts tests
-      - name: Exercise gateway startup without credentials or network
+      - name: Exercise gateways without credentials or network, and the database gateway against Postgres
+        env:
+          TAIKAN_DB_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
         run: python -m unittest discover -s tests -v
       - name: Check patch whitespace
         run: git show --format= --check HEAD
@@ -67,7 +79,10 @@ jobs:
             test -x /app/scripts/mobile-client.py
             test -s /app/souls/eng.md
             test -s /app/config/eng.yaml
-            python -c "import anthropic, mcp, slack_bolt, slack_sdk"
+            test -s /etc/ssl/certs/ca-certificates.crt
+            python -c "import anthropic, mcp, slack_bolt, slack_sdk, uvicorn"
+            python -c "import psycopg; assert psycopg.pq.__impl__ == \"binary\", psycopg.pq.__impl__; print(\"psycopg\", psycopg.__version__, \"libpq\", psycopg.pq.version())"
+            cd /app/scripts && python -c "import db_gateway"
           '
 
       - name: Verify mobile store lanes load as the agent user without network

@@ -169,6 +169,29 @@ class EntrypointTests(unittest.TestCase):
                 self.assertNotIn(value, result.stdout + result.stderr)
         self.assertEqual(self.driver.read_state("SOUL.md"), self.driver.source_asset("souls/mobile.md"))
 
+    DB_URL = "postgresql://agent_ro:fake-db-secret@db.example.com:5432/taikan?sslmode=verify-full&sslrootcert=system"
+
+    def test_database_credential_stays_with_the_supervisor(self):
+        result = self.driver.run(TAIKAN_DB_READONLY_URL=self.DB_URL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.driver.launched())
+        names = self.driver.environment_names()
+        self.assertNotIn("TAIKAN_DB_READONLY_URL", names)
+        self.assertIn("TAIKAN_DB_MCP_TOKEN", names)
+        self.assertNotIn("fake-db-secret", self.driver.read_state(".env"))
+        self.assertNotIn("fake-db-secret", result.stdout + result.stderr)
+
+    def test_narrow_bots_refuse_the_database_credential(self):
+        release = {"BOT": "release", "TAIKAN_RELEASE_API_URL": "https://example.invalid",
+                   "TAIKAN_RELEASE_ASSISTANT_TOKEN": "fake-release"}
+        for settings in (release, self.MOBILE):
+            with self.subTest(bot=settings["BOT"]):
+                result = self.driver.run(**settings, TAIKAN_DB_READONLY_URL=self.DB_URL)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Only the eng bot may carry TAIKAN_DB_READONLY_URL", result.stderr)
+                self.assertFalse(self.driver.launched())
+                self.assertNotIn("fake-db-secret", result.stdout + result.stderr)
+
     def test_github_token_reaches_gh_and_git_and_is_revoked_when_removed(self):
         # Hermes strips GITHUB_TOKEN from terminal commands; gh/git need a stored copy.
         hosts = self.driver.home / ".config/gh/hosts.yml"

@@ -277,6 +277,30 @@ On the box the same files are under `/srv/taikan-agents/data/eng`.
 `hermes backup --quick` snapshots config, state.db, `.env`, auth and cron jobs
 into `/data/.hermes/backups/`.
 
+## Production database audit log
+
+Every call to eng's read-only database tools (`prod`: `db_query`,
+`db_explain`, `db_schema`, `db_activity`), including refused and failed ones,
+appends one JSON line before its result reaches the agent: `ts` (UTC), `tool`,
+`sql` (the table name for `db_schema`), `limit`, `rows`, `bytes`, `truncated`,
+`duration_ms`, `error`. If the line cannot be written, the result is withheld.
+
+Files are per UTC month, `queries-YYYY-MM.jsonl`; the newest 12 are kept. The
+directory is root-only (0700, files 0600) and is never handed to the `hermes`
+user, so eng can neither read nor edit it. On the box, as root (the box has
+`python3`, not `jq`):
+
+```sh
+cd /srv/taikan-agents/data/eng/db-audit
+tail -n 20 "queries-$(date -u +%Y-%m).jsonl"
+# Failures only:
+python3 -c 'import json,sys; [print(r["ts"], r["tool"], r["error"]) for l in sys.stdin for r in [json.loads(l)] if r["error"]]' < "queries-$(date -u +%Y-%m).jsonl"
+```
+
+To revoke the tool, remove `TAIKAN_DB_READONLY_URL` from `env/eng.env` and
+redeploy eng, or disable the role as in the Taikan repository's
+`docs/runbooks/agent-db-access.md`.
+
 ## Upgrading Hermes
 
 Never run `hermes update` in a bot. It git-pulls `main` into the image, which

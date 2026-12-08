@@ -66,6 +66,15 @@ mcp_servers:
       Authorization: "Bearer ${RENDER_API_KEY}"
     enabled: true
     timeout: 120
+  # Read-only production Postgres, served by the supervisor (scripts/db_gateway.py),
+  # which alone holds the credential. Present only when TAIKAN_DB_READONLY_URL is set.
+  # Hermes does not interpolate URLs, so the port is fixed there.
+  prod:
+    url: "http://127.0.0.1:18765/mcp"
+    headers:
+      Authorization: "Bearer ${TAIKAN_DB_MCP_TOKEN}"
+    enabled: true
+    timeout: 60
 
 # Enforced fleet policy; eng's per-message limits are the fleet maxima.
 # See docs/COST-CONTROLS.md. 40 calls per message, then Hermes summarizes and

@@ -1,10 +1,15 @@
 import concurrent.futures
+import os
+import stat
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from cost_guard_driver import CostGuardDriver
-from cost_guard import Denied, child_environment
+import cost_guard
+from cost_guard import Denied, child_environment, hand_over_volume, private_directory, start_db_gateway
 
 
 class CostGuardTests(unittest.TestCase):
@@ -125,6 +130,61 @@ class CostGuardTests(unittest.TestCase):
         for name in ("OPENROUTER_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
             with self.subTest(name=name), self.assertRaises(Denied):
                 child_environment({name: "alternate-secret"}, "local-token", 12345)
+
+
+DB_URL = "postgresql://agent_ro:fake-db-secret@db.example.com:5432/taikan?sslmode=verify-full&sslrootcert=system"
+
+
+class DatabaseBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="cost-guard-db-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_database_credential_never_reaches_hermes(self):
+        inherited = {"TAIKAN_DB_READONLY_URL": DB_URL, "TAIKAN_DB_MCP_TOKEN": "stale-token"}
+        env = child_environment(inherited, "local-token", 12345, {"TAIKAN_DB_MCP_TOKEN": "issued-token"})
+        self.assertNotIn("TAIKAN_DB_READONLY_URL", env)
+        self.assertNotIn("fake-db-secret", str(env))
+        self.assertEqual(env["TAIKAN_DB_MCP_TOKEN"], "issued-token")
+        self.assertNotIn("TAIKAN_DB_MCP_TOKEN", child_environment(inherited, "local-token", 12345))
+
+    def test_only_eng_may_carry_the_database_credential(self):
+        for bot in ("release", "mobile", "product", None):
+            with self.subTest(bot=bot), self.assertRaises(Denied) as caught:
+                start_db_gateway({"TAIKAN_DB_READONLY_URL": DB_URL, "BOT": bot}, self.root)
+            self.assertNotIn("fake-db-secret", str(caught.exception))
+
+    def test_misconfigured_credential_refuses_startup_and_absent_one_disables_tools(self):
+        with self.assertRaises(Denied):
+            start_db_gateway({"TAIKAN_DB_READONLY_URL": DB_URL.replace("verify-full", "require"), "BOT": "eng"},
+                             self.root)
+        self.assertEqual(start_db_gateway({"BOT": "eng"}, self.root), {})
+
+    def test_private_directory_is_owner_only_and_replaces_a_planted_link(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir(mode=0o755)
+        audit = self.root / "db-audit"
+        audit.symlink_to(elsewhere)
+        private_directory(audit)
+        self.assertFalse(audit.is_symlink())
+        self.assertEqual(stat.S_IMODE(audit.stat().st_mode), 0o700)
+        self.assertEqual(audit.stat().st_uid, os.geteuid())
+        self.assertEqual(stat.S_IMODE(elsewhere.stat().st_mode), 0o755)
+
+    def test_hand_over_skips_supervisor_directories(self):
+        files = [".hermes/state.db", "workspace/notes.md", "cost-guard/usage.sqlite3", "db-audit/queries-2026-12.jsonl"]
+        for name in files:
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_text("x")
+        keep = (self.root / "cost-guard", self.root / "db-audit")
+        with mock.patch.object(cost_guard.os, "chown") as chown:
+            hand_over_volume(self.root, os.getuid() + 1, os.getgid() + 1, keep=keep)
+        changed = {Path(c.args[0]) for c in chown.call_args_list}
+        for name in (".hermes", ".hermes/state.db", "workspace/notes.md"):
+            self.assertIn(self.root / name, changed)
+        for path in changed:
+            self.assertFalse(any(path == k or k in path.parents for k in keep), path)
 
 
 if __name__ == "__main__":
