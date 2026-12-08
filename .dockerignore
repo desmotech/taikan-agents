@@ -1,7 +1,7 @@
 .git
 .gitignore
 README.md
-railway.toml
+compose.yaml
 node_modules
 venv
 .venv
@@ -10,6 +10,5 @@ __pycache__
 *.log
 .env
 .env.*
-.railway
 .github
 tests

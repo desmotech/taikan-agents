@@ -1,6 +1,6 @@
 # eng - lead architect, software engineer, stability/on-call/performance.
 # Shared base: keys verified against the Hermes docs (see docs/RESEARCH.md).
-# Secrets are never here. They come from Railway Variables via ${HERMES_HOME}/.env
+# Secrets are never here. They come from the bot's env file via ${HERMES_HOME}/.env
 # and the process environment. ${VAR} in mcp_servers.*.headers resolves from both.
 
 timezone: "Asia/Jerusalem"
@@ -35,7 +35,9 @@ model:
 # Slack uses SLACK_BOT_TOKEN + SLACK_APP_TOKEN from the environment, with
 # SLACK_ALLOWED_USERS and SLACK_HOME_CHANNEL. See docs/ENG.md for activation.
 # MCP configuration is not proof of a live connection. Test each integration.
-# Sentry and Railway OAuth credentials persist on the volume.
+# Sentry OAuth credentials persist on the volume. Render uses a read-only API key.
+# taikan is the production API's agent endpoint: it can only propose writes
+# for a platform admin to approve in the admin app, and read their status.
 mcp_servers:
   sentry:
     url: "https://mcp.sentry.dev/mcp"
@@ -60,9 +62,25 @@ mcp_servers:
       Authorization: "Bearer ${POSTHOG_API_KEY}"
     enabled: true
     timeout: 120
-  railway:
-    url: "https://mcp.railway.com"
-    auth: oauth
+  render:
+    url: "https://mcp.render.com/mcp"
+    headers:
+      Authorization: "Bearer ${RENDER_API_KEY}"
+    enabled: true
+    timeout: 120
+  # Read-only production Postgres, served by the supervisor (scripts/db_gateway.py),
+  # which alone holds the credential. Present only when TAIKAN_DB_READONLY_URL is set.
+  # Hermes does not interpolate URLs, so the port is fixed there.
+  prod:
+    url: "http://127.0.0.1:18765/mcp"
+    headers:
+      Authorization: "Bearer ${TAIKAN_DB_MCP_TOKEN}"
+    enabled: true
+    timeout: 60
+  taikan:
+    url: "https://api.taikan.fit/agent/mcp"
+    headers:
+      Authorization: "Bearer ${TAIKAN_AGENT_KEY}"
     enabled: true
     timeout: 120
 

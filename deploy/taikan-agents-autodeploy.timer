@@ -1,0 +1,12 @@
+# Installed disabled by `scripts/deploy.sh --install-autodeploy`; enabling it
+# makes every green commit on main deploy. See docs/RUNBOOK.md.
+[Unit]
+Description=Check desmotech/taikan-agents main for a green commit every 5 minutes
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

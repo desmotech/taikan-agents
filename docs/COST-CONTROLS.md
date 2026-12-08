@@ -124,8 +124,9 @@ No prompts, completions or keys are written anywhere.
 ## Reading recorded spend
 
 The record is `/data/cost-guard/usage.sqlite3` (root-only), table `calls`, with
-columns `id`, `day`, `model`, `usd_micro` and `usage`. Per-day totals, from a
-root shell such as `railway ssh`:
+columns `id`, `day`, `model`, `usd_micro` and `usage`. Per-day totals, from the
+bot's root container shell (`docker compose exec <bot> bash` on the box, see
+[RUNBOOK.md](RUNBOOK.md#shell-into-a-bot)):
 
 ```sh
 python3 -c "import sqlite3; [print(*r) for r in sqlite3.connect('/data/cost-guard/usage.sqlite3').execute(
@@ -148,7 +149,7 @@ User separation keeps the key away from the agent's shell, but the agent
 still has shell access as `hermes` and holds its other integration tokens
 (GitHub, Linear, PostHog); it is not a sandbox against a container escape.
 The guard does not meter external paid MCP, search, infrastructure or other
-services. Railway compute and storage bill separately. Provider-side limits
+services. The Hetzner server bills separately. Provider-side limits
 are the independent financial backstop.
 
 The agent cannot install system packages (`apt`) or into `/opt/venv`. It can
@@ -162,14 +163,14 @@ the full 120,000-token window.
 
 ## Verification before reactivation
 
-1. Keep `TAIKAN_AGENT_ENABLED=false`, the deployment removed, and the old key
-   revoked while reviewing/building. GitHub source remains an owner setting;
-   this change does not reconnect it or re-enable autodeployment.
+1. Keep `TAIKAN_AGENT_ENABLED=false`, the bot stopped, and the old key
+   revoked while reviewing/building. Autodeploy redeploys only bots that are
+   running and enabled; enabling a bot and starting a stopped one stay explicit.
 2. Run the offline test suite and the real-image compatibility smoke check.
    These tests use fake upstream responses and cannot spend model credits.
 3. **Set and verify the Anthropic workspace spending limit.** It is now the
    only cap. Mint a new key dedicated to the agent and supply it only through
-   Railway's secret variable.
+   the hidden prompt in `scripts/bootstrap.sh`.
 4. Only on Saar's explicit reactivation instruction, enable and deploy one
    agent. Keep all automatic schedules disabled. Use a new Slack thread with
    one small read-only task; avoid loading the incident's large old transcript.

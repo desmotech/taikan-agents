@@ -17,9 +17,12 @@ forever, to usually discover nothing. Push is cheaper and faster.
 
 `platforms.webhook.enabled: true`, `extra.{host,port,secret,routes,rate_limit,
 max_body_bytes,script_timeout_seconds}`. Port default 8644 (`WEBHOOK_PORT` env
-var also read; Railway's own `PORT` is NOT read - set it explicitly).
-Host default `None` = listens on all interfaces v4+v6, which is what Railway
-needs; no config change required.
+var also read; it must be set explicitly). Host default `None` = listens on
+all interfaces v4+v6.
+
+The box publishes no container ports and ufw allows inbound SSH only, so no
+webhook can reach a bot today. Inbound ingress is undesigned; any route below
+needs it first.
 
 Runs alongside the Slack connection in the same gateway process.
 
@@ -80,7 +83,7 @@ byte-identical to the accepted generic v1 scheme.
 Fix: a Cloudflare Worker that verifies `Sentry-Hook-Signature` with the Sentry
 integration Client Secret, then re-signs the body under `X-Webhook-Signature`
 with the Hermes route secret. ~20 lines, free tier, and Sentry never touches
-the Railway host.
+the agents box.
 
 `secret: "INSECURE_NO_AUTH"` exists but the gateway REFUSES TO START if it is
 combined with a non-loopback bind. Do not look for a way around this.
@@ -137,9 +140,9 @@ eng uses Linear as its incident ledger; no Linear trigger is configured. A webho
 with no consumer is just more attack surface. (`linear-signature` is natively
 supported if this ever changes.)
 
-### 4. Railway deploy failures - candidate, blocked on research
+### 4. Render deploy failures - candidate, blocked on research
 
-A failed prod deploy is on-call relevant, but whether Railway signs its
+A failed prod deploy is on-call relevant, but whether Render signs its
 webhooks, and with which header, is UNVERIFIED. Do not wire until confirmed.
 
 ## Escalation policy, not just plumbing
@@ -157,7 +160,7 @@ analyst.
 
 ## Domain
 
-`railway domain --port 8644 --service eng` (verified flag) gives an HTTPS
-`*.up.railway.app` host. Sufficient - security is the HMAC, not URL obscurity.
-A custom domain only earns its keep once several agents take inbound; if so,
-put it on the Worker and keep Railway as a private backend.
+No public hostname exists for the agents box, and no port is published.
+Security is the HMAC, not URL obscurity. A custom domain only earns its keep
+once several agents take inbound; if so, put it on the Worker and keep the box
+a private backend.

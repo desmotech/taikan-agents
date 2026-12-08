@@ -2,7 +2,6 @@
 """Validate the deployable asset set without contacting external services."""
 
 import re
-import tomllib
 from pathlib import Path
 
 import yaml
@@ -11,6 +10,32 @@ from runtime_policy import errors as cost_errors
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def compose_errors(bots):
+    """One isolated service per bot: its own env file and /data, nothing exposed."""
+    services = yaml.safe_load((ROOT / "compose.yaml").read_text()).get("services", {})
+    errors = []
+    if set(services) != bots:
+        errors.append("compose.yaml must define exactly one service per soul")
+    for name, svc in services.items():
+        env = svc.get("environment", {})
+        if env.get("BOT") != name:
+            errors.append(f"compose/{name}: BOT must equal the service name")
+        if env.get("GATEWAY_ALLOW_ALL_USERS") != "false" or env.get("SLACK_ALLOW_ALL_USERS") != "false":
+            errors.append(f"compose/{name}: allow-all switches must be forced to false")
+        if svc.get("build") != ".":
+            errors.append(f"compose/{name}: must build the CI-validated Dockerfile with no build args")
+        if svc.get("restart") != "unless-stopped":
+            errors.append(f"compose/{name}: restart must be unless-stopped")
+        if [v.get("path", "").rsplit("/", 2)[-2:] for v in svc.get("env_file", [])] != [["env", f"{name}.env"]]:
+            errors.append(f"compose/{name}: must read only env/{name}.env")
+        volumes = svc.get("volumes", [])
+        if len(volumes) != 1 or not str(volumes[0]).endswith(f"/data/{name}:/data"):
+            errors.append(f"compose/{name}: must mount only its own data/{name} at /data")
+        if any(k in svc for k in ("ports", "privileged", "network_mode", "pid", "cap_add", "devices")):
+            errors.append(f"compose/{name}: must not publish ports or widen container privileges")
+    return errors
 
 
 def main():
@@ -47,27 +72,18 @@ def main():
                 if header.lower() == "authorization" and not re.search(r"\$\{[A-Z_][A-Z0-9_]*\}", str(value)):
                     errors.append(f"{name}/{server}: authorization must reference an environment variable")
 
-    railway = tomllib.loads((ROOT / "railway.toml").read_text())
-    if railway.get("build", {}).get("builder") != "dockerfile":
-        errors.append("Railway must build the CI-validated Dockerfile")
-    if railway.get("deploy", {}).get("requiredMountPath") != "/data":
-        errors.append("Railway must require the persistent /data volume")
-
     dockerfile = (ROOT / "Dockerfile").read_text()
     if 'rev-parse HEAD)" = "5fc308a70719a83cccdbba4c0e39c23f5a8239d5"' not in dockerfile:
         errors.append("Dockerfile must verify the cost-reviewed Hermes commit")
     match = re.search(r"^ARG HERMES_GIT_REF=(\S+)$", dockerfile, re.MULTILINE)
     if not match or not re.fullmatch(r"v\d{4}\.\d+\.\d+|[a-f0-9]{40}", match[1]):
-        errors.append("Dockerfile must supply a pinned Hermes ref for CI and Railway")
-    elif match[1] not in (ROOT / "scripts/bootstrap.sh").read_text() or not re.search(
-        rf"^HERMES_GIT_REF={re.escape(match[1])}(?:\s|$)",
-        (ROOT / ".env.example").read_text(), re.MULTILINE,
-    ):
-        errors.append("Hermes defaults differ between Dockerfile, bootstrap, and .env.example")
+        errors.append("Dockerfile must supply a pinned Hermes ref")
+
+    errors.extend(compose_errors(set(souls)))
 
     if errors:
         raise SystemExit("\n".join(errors))
-    print(f"Validated {len(souls)} agent asset pairs and Railway build configuration.")
+    print(f"Validated {len(souls)} agent asset pairs and the Compose deployment.")
 
 
 if __name__ == "__main__":

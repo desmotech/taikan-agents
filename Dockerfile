@@ -23,6 +23,8 @@ ENV PATH="/opt/venv/bin:${PATH}"
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 RUN pip install --no-cache-dir websockets -e "/opt/hermes-agent[slack,mcp,anthropic,cron,pty]"
+# Supervisor-side read-only database gateway (scripts/db_gateway.py).
+RUN pip install --no-cache-dir "psycopg[binary]==3.3.10"
 
 
 FROM python:3.11-slim
@@ -60,7 +62,7 @@ COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hermes-agent /opt/hermes-agent
 
 WORKDIR /app
-COPY scripts/entrypoint.sh scripts/release-client.py scripts/mobile-client.py scripts/cost_guard.py scripts/runtime_policy.py /app/scripts/
+COPY scripts/entrypoint.sh scripts/release-client.py scripts/mobile-client.py scripts/cost_guard.py scripts/db_gateway.py scripts/runtime_policy.py /app/scripts/
 RUN chmod +x /app/scripts/entrypoint.sh /app/scripts/release-client.py /app/scripts/mobile-client.py
 # taikan-agents: per-bot identity and config, selected at boot by $BOT
 COPY souls /app/souls

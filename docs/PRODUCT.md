@@ -88,7 +88,7 @@ Anthropic, matching eng's configured model, with:
 Read-only endpoint settings reduce available tools; credential scopes also
 matter because a terminal is available. Soul rules alone are not a technical
 permission boundary. Do not share eng's broader credentials or OAuth store.
-Product receives no Railway, Sentry, database, payment-provider, or release
+Product receives no Render, Sentry, database, payment-provider, or release
 credentials. Publishing issue/spec drafts is an explicitly authorized later
 capability; default credentials cannot perform those writes.
 
@@ -107,20 +107,20 @@ Live compatibility and credentials still require testing in the deployed image.
 ## First deployment and first conversation
 
 First complete [cost reactivation prerequisites](COST-CONTROLS.md#verification-before-reactivation).
-When Saar authorizes deployment, create a service named `product` in the
-existing `taikan-agents` project, using the same GitHub repo/root and main
-branch. Set `BOT=product`, use one replica, attach its own `/data` volume, and
-enable Wait for CI. Follow [RUNBOOK.md](RUNBOOK.md#github-ci-and-railway-deployment).
-The bootstrap script also supports `product`, but it creates live resources;
-do not run it as a local validation command.
+When Saar authorizes deployment, run `scripts/bootstrap.sh product`, enable it
+in `/srv/taikan-agents/env/product.env`, then `scripts/deploy.sh product`.
+It gets its own `/srv/taikan-agents/data/product`. Follow
+[RUNBOOK.md](RUNBOOK.md#github-ci-and-deployment). The bootstrap script writes
+live secrets on the box; do not run it as a local validation command.
 
 Use the common `ANTHROPIC_API_KEY` and Slack variable names with product's own
 credentials and explicit owner ID. Supply scoped `GITHUB_TOKEN`,
 `LINEAR_API_KEY`, and `POSTHOG_API_KEY`. Optional `FIRECRAWL_API_KEY` configures
 an existing supported web provider. These three MCP entries use API keys;
-they do not require the Sentry/Railway OAuth flow from eng.
+they do not require the Sentry OAuth flow from eng.
 
-Run inside product's interactive Railway SSH session:
+Run inside product's container shell
+([RUNBOOK.md](RUNBOOK.md#shell-into-a-bot)):
 
 ```sh
 hermes mcp test github

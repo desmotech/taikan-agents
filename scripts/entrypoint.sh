@@ -16,13 +16,6 @@ ENV_FILE="${HERMES_HOME}/.env"
 CONFIG_FILE="${HERMES_HOME}/config.yaml"
 DEFAULT_TERMINAL_CWD="${TERMINAL_CWD:-${LEGACY_MESSAGING_CWD}}"
 
-# Railway supplies this variable only when a persistent volume is attached.
-# A directory created in the container is ephemeral even when named /data.
-if [[ -n "${RAILWAY_ENVIRONMENT_ID:-}" && "${RAILWAY_VOLUME_MOUNT_PATH:-}" != /data ]]; then
-  echo "[bootstrap] ERROR: Attach a persistent Railway volume at /data before starting this agent." >&2
-  exit 1
-fi
-
 # The supervisor retains the real provider key. The child only sees a local
 # gateway credential, so the managed key cannot take an unmetered SDK route.
 if [[ "${1:-}" != --guarded ]]; then
@@ -227,7 +220,7 @@ refuse_privileged_variables() {
   local other_bot="$1"
   for key in $(compgen -e); do
     case "$key" in
-      EXPO_TOKEN|APPLE_*|ASC_*|GOOGLE_*|GCP_*|FIREBASE_*|GITHUB_TOKEN|GH_TOKEN|DATABASE_URL|PGPASSWORD|POSTGRES_*|RAILWAY_API_TOKEN|RAILWAY_TOKEN|R2_*|CLOUDFLARE_*|AWS_*|SENTRY_*|LINEAR_*|POSTHOG_*|$other_bot)
+      EXPO_TOKEN|APPLE_*|ASC_*|GOOGLE_*|GCP_*|FIREBASE_*|GITHUB_TOKEN|GH_TOKEN|DATABASE_URL|PGPASSWORD|POSTGRES_*|TAIKAN_DB_*|RAILWAY_API_TOKEN|RAILWAY_TOKEN|RENDER_*|R2_*|CLOUDFLARE_*|AWS_*|SENTRY_*|LINEAR_*|POSTHOG_*|TAIKAN_AGENT_KEY|$other_bot)
         if [[ -n "${!key:-}" ]]; then
           echo "[bootstrap] ERROR: ${BOT} bot refuses unexpected privileged variable ${key}." >&2
           exit 1
@@ -282,7 +275,7 @@ if [[ ! -f "$BOT_CONFIG" ]]; then
   echo "[bootstrap] ERROR: ${BOT_CONFIG} does not exist (BOT=${BOT})." >&2
   exit 1
 fi
-echo "[bootstrap] bot=${BOT} commit=${RAILWAY_GIT_COMMIT_SHA:-unknown} hermes_ref=${HERMES_GIT_REF:-unknown}"
+echo "[bootstrap] bot=${BOT} commit=${GIT_COMMIT_SHA:-unknown}"
 cp -f "$BOT_SOUL" "${HERMES_HOME}/SOUL.md"
 cp -f "$BOT_CONFIG" "$CONFIG_FILE"
 python3 "$(dirname "$0")/runtime_policy.py" prepare "$CONFIG_FILE"
