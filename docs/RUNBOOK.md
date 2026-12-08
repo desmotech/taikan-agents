@@ -349,6 +349,14 @@ Manage, in the bot's shell: `hermes cron list|pause <id>|resume <id>|run <id>|re
 - Hermes' own logs are in its `/data`:
   `ssh taikan-agents tail -n 100 /srv/taikan-agents/data/eng/.hermes/logs/gateway.log`
   (secrets are redacted there by Hermes).
+- What eng did in a turn — each model call with tokens and cost, each tool
+  call with arguments and result, and failures — is in Sentry → Explore →
+  Agents (project `taikan-agents`, agent `eng`), grouped by Slack conversation.
+  It needs `SENTRY_DSN` in `env/eng.env`; see
+  [ENG.md](ENG.md#sentry-agent-monitoring). With the database gateway on, the
+  supervisor logs `[db-gateway] Sentry monitoring on` (or `off: <reason>`) at
+  boot; Hermes logs `Sentry agent monitoring disabled: <error>` if the SDK
+  cannot start.
 - Stuck (no replies, no errors): `scripts/deploy.sh eng --restart`. Restarts
   the container without rebuilding. `/data` is untouched.
 - Still stuck: `hermes doctor` in eng's shell, then

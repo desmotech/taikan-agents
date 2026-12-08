@@ -15,13 +15,14 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from cost_guard import private_directory
-from db_gateway import AuditLog, Gateway, build_app, serve
+from db_gateway import AuditLog, Gateway, build_app, monitoring, serve
 
 
 ADMIN_URL_ENV = "TAIKAN_DB_TEST_ADMIN_URL"
 # Nothing listens on port 1: every connection fails immediately.
 UNREACHABLE = {"host": "127.0.0.1", "port": "1", "dbname": "taikan", "user": "agent_ro",
                "password": "fake-db-secret", "sslmode": "disable", "connect_timeout": "2"}
+UNREACHABLE_URL = "postgresql://agent_ro:fake-db-secret@127.0.0.1:1/taikan?sslmode=disable"
 
 
 class GatewayDriver:
@@ -33,12 +34,26 @@ class GatewayDriver:
         self.gateway = Gateway(params or UNREACHABLE, self.audit, **options)
         self.token = "test-gateway-token"
         self.running = None
+        self.sentry = None
+
+    def enable_sentry(self):
+        """Sentry with a capturing transport; call before start_http, as start() does."""
+        from sentry_driver import CaptureTransport, FAKE_DSN
+
+        self.sentry = CaptureTransport()
+        return monitoring.enable({"SENTRY_DSN": FAKE_DSN, "BOT": "eng"},
+                                 (UNREACHABLE_URL, UNREACHABLE["password"], self.token), transport=self.sentry)
 
     def close(self):
         if self.running:
             server, thread = self.running
             server.should_exit = True
             thread.join(5)
+        if self.sentry is not None:
+            from sentry_driver import reset_sentry
+
+            monitoring.sdk = None
+            reset_sentry()
         self.audit.close()
         self.temp.cleanup()
 

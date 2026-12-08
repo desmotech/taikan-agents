@@ -38,11 +38,13 @@ set_secret SLACK_APP_TOKEN "SLACK_APP_TOKEN (same app, Socket Mode, connections:
 set_plain SLACK_ALLOWED_USERS "SLACK_ALLOWED_USERS (your Slack member id)"
 set_plain SLACK_HOME_CHANNEL "SLACK_HOME_CHANNEL (your DM or private channel id)"
 case "$BOT" in
-  eng)     set_secret LINEAR_API_KEY "LINEAR_API_KEY"; set_secret GITHUB_TOKEN "GITHUB_TOKEN (read-only PAT)"
+  eng)     set_secret LINEAR_API_KEY "LINEAR_API_KEY"
+           set_secret GITHUB_TOKEN "GITHUB_TOKEN (can open and merge PRs on desmotech/taikan; read-only on desmotech/taikan-agents, whose merges autodeploy eng)"
            set_secret POSTHOG_API_KEY "POSTHOG_API_KEY (personal API key restricted to Taikan, read scopes)"
            set_secret RENDER_API_KEY "RENDER_API_KEY (scoped to the Taikan workspace, 'Read only' permissions)"
            set_secret TAIKAN_DB_READONLY_URL "TAIKAN_DB_READONLY_URL (agent_ro libpq URL, sslmode=verify-full&sslrootcert=system; see docs/ENG.md)"
            set_secret TAIKAN_AGENT_KEY "TAIKAN_AGENT_KEY (tka_..., from admin app > Agent keys; can only propose writes)"
+           set_secret SENTRY_DSN "SENTRY_DSN (project taikan/taikan-agents; eng's agent monitoring, see docs/ENG.md)"
            manual "After eng boots, complete Sentry MCP OAuth in its Hermes profile; see docs/ENG.md.";;
   product) set_secret GITHUB_TOKEN "GITHUB_TOKEN (read-only Taikan docs/code access)"
            set_secret LINEAR_API_KEY "LINEAR_API_KEY (product-only key, Read permission)"

@@ -81,8 +81,23 @@ def validate_request(body):
             for v in item:
                 visit(v)
     visit(body["messages"])
-    if "output_config" in body and (not isinstance(body["output_config"], dict) or set(body["output_config"]) - {"effort"}):
+    if "output_config" in body and not valid_output_config(body["output_config"]):
         raise Denied("Unsupported output configuration.")
+
+
+def valid_output_config(config):
+    """Adaptive-thinking effort and a JSON-schema response format only.
+
+    A format constrains what the model writes; it is billed as ordinary tokens,
+    still bounded by max_tokens on a reviewed model, so it cannot widen spend.
+    """
+    if not isinstance(config, dict) or set(config) - {"effort", "format"}:
+        return False
+    if "format" not in config:
+        return True
+    fmt = config["format"]
+    return (isinstance(fmt, dict) and set(fmt) == {"type", "schema"}
+            and fmt["type"] == "json_schema" and isinstance(fmt["schema"], dict))
 
 
 def usage_cost(model, usage):
@@ -322,7 +337,7 @@ def start_db_gateway(env, audit_dir):
         return {}
     token = secrets.token_hex(32)
     try:
-        server, reason = db_gateway.start(env[DB_URL], audit_dir, token)
+        server, reason = db_gateway.start(env[DB_URL], audit_dir, token, env=env)
     except db_gateway.ConfigError as exc:
         raise Denied(str(exc))
     if server is None:

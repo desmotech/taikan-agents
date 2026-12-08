@@ -3,8 +3,8 @@ import stat
 import unittest
 
 from db_gateway_driver import GatewayDriver
-from db_gateway import (AuditLog, CA_BUNDLE, ConfigError, GatewayError, MAX_ROWS, MAX_SQL_CHARS, cap_text,
-                        connection_settings)
+from db_gateway import (AuditLog, CA_BUNDLE, ConfigError, GatewayError, MAX_ROWS, MAX_SQL_CHARS, Monitoring,
+                        cap_text, connection_settings)
 
 
 URL = "postgresql://agent_ro:fake-db-secret@db.example.com:5432/taikan?sslmode=verify-full&sslrootcert=system"
@@ -111,6 +111,35 @@ class GatewayValidationTests(unittest.TestCase):
         self.assertTrue(truncated)
         self.assertLessEqual(len(text.encode()), 40_000)
         self.assertIn("truncated", text)
+
+
+class GatewayMonitoringTests(unittest.TestCase):
+    def setUp(self):
+        self.driver = GatewayDriver()
+        self.addCleanup(self.driver.close)
+        self.assertEqual(self.driver.enable_sentry(), (True, None))
+        self.driver.start_http()
+
+    def test_tool_call_is_traced_and_failure_marked_without_credentials(self):
+        is_error, _ = self.driver.call_tool("db_query", sql="SELECT 'fake-db-secret'", limit=5)
+        self.assertTrue(is_error)
+        [span] = [s for s in self.driver.sentry.spans() if s["name"] == "tools/call db_query"]
+        self.assertEqual(span["attributes"]["gen_ai.tool.name"], "db_query")
+        self.assertEqual(span["status"], "error")
+        self.assertTrue(span["attributes"]["error.type"].startswith("postgres_"), span["attributes"]["error.type"])
+        self.assertIn("[redacted]", span["attributes"]["mcp.request.argument.sql"])
+        sent = self.driver.sentry.sent_text()
+        self.assertNotIn("fake-db-secret", sent)
+        self.assertNotIn(self.driver.token, sent)
+        self.assertEqual(len(self.driver.audit_lines()), 1)
+
+
+class MonitoringConfigurationTests(unittest.TestCase):
+    def test_without_a_dsn_monitoring_stays_off(self):
+        monitoring = Monitoring()
+        self.assertEqual(monitoring.enable({"BOT": "eng"}, ("secret",)), (False, "SENTRY_DSN is not set"))
+        monitoring.fail_span("ignored")
+        monitoring.capture(RuntimeError("ignored"))
 
 
 if __name__ == "__main__":

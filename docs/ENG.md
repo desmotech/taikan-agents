@@ -16,7 +16,11 @@ contract; [the config](../config/eng.yaml) declares its integrations.
   and incident follow-through, with concise Slack communication.
 - Sentry, Linear, GitHub, PostHog, Render and Taikan (agent proposals) MCP
   entries, plus `prod`: a read-only production database gateway run by the
-  supervisor.
+  supervisor. The large servers advertise only an allowlisted subset of their
+  tools ([tool allowlists](#tool-allowlists)).
+- Sentry Agent Monitoring of eng itself: every turn, model call and tool call
+  is traced to Sentry when `SENTRY_DSN` is set
+  ([Sentry agent monitoring](#sentry-agent-monitoring)).
 - Slack credential prompts for every agent. The entrypoint requires Slack
   tokens and an explicit owner allowlist, and strips legacy platform variables.
 - Opus 5 for requested engineering work; no automatic digest or monitoring.
@@ -47,10 +51,13 @@ route around one with a local harness, a direct API call or another tool.
 
 Production mutations require explicit approval of a concrete action and target.
 Commits, pushes, PR creation, merges, and releases follow the owner's request
-and the affected repository's rules. The default GitHub token remains read-only:
-code can be prepared locally, but publishing needs separately granted access
-and authorization. A repo checkout and its build/test dependencies must be
-available before the agent can claim it can implement or test a fix.
+and the affected repository's rules. Eng's GitHub token may open and merge pull
+requests on `desmotech/taikan`; the GitHub tool allowlist exposes branch, file,
+PR, review and merge tools for that (see [tool allowlists](#tool-allowlists)).
+A merge to `desmotech/taikan-agents` main autodeploys eng itself, so the token
+must be read-only on that repository, or its `main` must require an approving
+review that eng cannot give. A repo checkout and its build/test dependencies
+must be available before the agent can claim it can implement or test a fix.
 
 Soul instructions are behavioral policy, not an access-control layer. PostHog's
 configured endpoint hides write tools; credential scopes should also restrict
@@ -99,7 +106,7 @@ no fallback to another chat platform.
 | Linear | `LINEAR_API_KEY`, scoped to the `FIT` team and needed issue operations. Verify search/read without creating a test ticket. |
 | PostHog | `POSTHOG_API_KEY` must be a personal key with access restricted to Taikan, not the ingestion/project key. The endpoint uses `readonly=true`. Verify project identity and a bounded aggregate query. |
 | Render | Remote MCP at `https://mcp.render.com/mcp`, `Authorization: Bearer ${RENDER_API_KEY}`. Create the key in Render account settings, scoped to the Taikan workspace with the "Read only" preset. Verify workspace identity and one service/log read. |
-| GitHub | `GITHUB_TOKEN`, read-only repository content and Actions access. The MCP sends it as a header. Hermes strips it from terminal commands, so on boot the entrypoint stores it in `~/.config/gh/hosts.yml` (0600) and points git's `https://github.com` credential helper at `gh`; `gh` and `git clone` then work from the terminal. Removing the variable deletes the stored copy on the next boot. Verify the target repo and one CI run. |
+| GitHub | `GITHUB_TOKEN`: a fine-grained token that can read code and Actions and open and merge pull requests on `desmotech/taikan` (contents, pull requests and issues read/write, Actions read). On `desmotech/taikan-agents` give it read-only access, or protect `main` with a required review: a merge there autodeploys eng. The MCP sends it as a header. Hermes strips it from terminal commands, so on boot the entrypoint stores it in `~/.config/gh/hosts.yml` (0600) and points git's `https://github.com` credential helper at `gh`; `gh` and `git` then work from the terminal (CI runs and logs: `gh run`, since the GitHub MCP's default toolsets carry no Actions tools). Removing the variable deletes the stored copy on the next boot. Verify the target repo and one CI run. |
 | Production database (`prod`) | `TAIKAN_DB_READONLY_URL`, the `agent_ro` role only. The root supervisor keeps it and serves `db_query`, `db_explain`, `db_schema` and `db_activity` on `127.0.0.1:18765`; Hermes authenticates with a per-boot `TAIKAN_DB_MCP_TOKEN` and never sees the URL. See [production database](#production-database). Verify `db_schema()` and one bounded `db_query`. |
 | Taikan | Remote MCP at `https://api.taikan.fit/agent/mcp`, `Authorization: Bearer ${TAIKAN_AGENT_KEY}`. Create the key in the admin app (`https://admin.taikan.fit` → Agent keys; shown once) and store it with `scripts/bootstrap.sh eng`. The key can only call `propose_action` and `proposal_status`: it proposes a catalog write (fix-bookings, fix-orphaned-forms, rebuild-cache, refund, reset-password), Saar approves or rejects it in the admin app, and the API executes it as him. A proposal whose run never reported back within 10 minutes, or a refund the provider gave no answer for, ends `failed` with outcome `unknown`: its effect must be checked before anyone proposes it again. It reaches no other Taikan route. The entrypoint refuses it in every narrow bot. Revoke it in the same admin page. Verify `tools/list` shows the two tools and `proposal_status` on a made-up id answers `agent_proposal_not_found`; do not create a test proposal against production. See the Taikan repo's `docs/features/agent-proposals/`. |
 
@@ -172,6 +179,78 @@ Sources: [Render MCP](https://render.com/docs/mcp-server),
 [Linear MCP](https://linear.app/docs/mcp),
 [Sentry MCP](https://mcp.sentry.dev/),
 [Hermes MCP config](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference/).
+
+## Sentry agent monitoring
+
+Eng traces its own work to the Sentry project `taikan/taikan-agents` through a
+plugin shipped in this repository (`plugins/observability/sentry`, installed
+into the image as a bundled Hermes plugin and enabled by `plugins.enabled` in
+[the config](../config/eng.yaml)). It is inert unless `SENTRY_DSN` is set in
+`/srv/taikan-agents/env/eng.env` (write it with `scripts/bootstrap.sh eng`).
+The DSN is not a secret in the usual sense, but keep it out of Git. Only eng
+may carry it: the release and mobile bots refuse every `SENTRY_*` variable.
+
+Where to look: Sentry → Explore → Agents (the agent is named `eng`), and its
+Conversations tab. Each Slack conversation is one Hermes session and so one
+Conversation; each message Saar sends is one trace:
+
+- `invoke_agent eng`: the turn. Saar's message, the final reply, the Slack
+  member ID as the user, and an error status when the turn failed.
+- `chat <model>`: one per model request. Requested and responding model,
+  token usage including cache reads and writes (Sentry derives cost from it),
+  finish reason, the assistant's text, reasoning and tool calls, and the newest
+  input messages up to about 60,000 characters. The system prompt is recorded
+  on the first request of each turn only. Provider errors (overload, refusals
+  by the cost guard) end the span with an error status and type.
+- `execute_tool <tool>`: one per tool call, with its arguments and result
+  (each clipped to 16,000 characters) and an error status when the tool failed.
+
+This is full content capture: prompts, replies, code, query results and
+anything a tool returned reach Sentry unmasked, at a 100% sample rate.
+Release is the deployed commit, environment `production`, server name `eng`.
+Sentry's automatic integrations are off in eng: its Anthropic integration
+would report every model call a second time, and the HTTP ones would add trace
+headers to every request to Slack and the MCP servers. Stack-frame variables
+are never sent.
+
+The production database gateway (`prod`) reports to the same project from the
+supervisor: one `tools/call db_query` (and so on) span per call with its
+arguments and result, marked failed with the Postgres error class or the
+gateway's refusal, plus any unexpected exception. Everything it sends is
+scrubbed of the database URL, its password and the gateway token. These spans
+are separate traces: Hermes's MCP client sends no trace headers, so a gateway
+call is found by time and tool name next to the turn's `execute_tool
+mcp__prod__…` span, not nested under it.
+
+Without `SENTRY_DSN`, or if the SDK fails to start, eng and the gateway run
+unchanged. The plugin's hooks never raise and never block a turn.
+
+## Tool allowlists
+
+Every advertised tool schema is sent with every model call. Unfiltered, eng
+advertised 268 MCP tools (112,621 bytes of tool schemas per call); with the
+allowlists in [the config](../config/eng.yaml) it advertises 108 (38,149
+bytes), measured from eng's own MCP schema cache with Hermes's registration
+code. Built-in Hermes tools come on top of both figures.
+
+| Server | Advertised | Kept |
+| --- | --- | --- |
+| Sentry | 81 → 28 | Issues, events, traces, spans, logs, metrics, profiles, releases, search, `get_sentry_resource`, and `update_issue` (status, assignment). No monitors, alerts, dashboards, project or DSN management, Seer, docs. |
+| Linear | 66 → 18 | Issue search, read, create and update (`save_issue`), comments, projects, milestones, cycles, labels and statuses, users and teams, `extract_images`. No documents, releases, labels or project writes, sharing. |
+| GitHub | 50 → 31 | Repository, file, commit, branch, tag, release, issue and PR reads and search; `create_branch`, `create_or_update_file`, `push_files`, `create_pull_request`, `update_pull_request`, `update_pull_request_branch`, `merge_pull_request`, PR reviews and comments. No repository creation, forks, file deletion, issue writes. |
+| Render | 56 → 16 | Workspaces, services, deploys, events, logs, metrics, Postgres and Key Value details. Nothing that creates, changes, suspends, deploys or runs; no `list_environment_variables` (it returns secret values) or `query_render_postgres`. |
+| PostHog, prod, Taikan | unchanged | 5, 8 and 2 tools. |
+
+To change a list, edit `mcp_servers.<server>.tools.include` in
+[config/eng.yaml](../config/eng.yaml) with the server's exact tool names
+(without the `mcp__<server>__` prefix) and deploy. After the deploy, eng's log
+line `MCP server '<name>' (HTTP): registered N tool(s): …` lists what is
+advertised; a misspelt name is silently absent from it, so compare the count
+with the list. To see everything a server offers, read its documentation or
+drop its `include` for one deploy. A tool a server adds later stays hidden
+until listed. `resources: false` and `prompts: false` drop the generated
+`list_resources`, `read_resource`, `list_prompts` and `get_prompt` tools for
+that server.
 
 ## Activation checks
 
