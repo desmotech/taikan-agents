@@ -14,7 +14,8 @@ contract; [the config](../config/eng.yaml) declares its integrations.
 
 - A soul that owns investigation, recommendations, local fixes, verification,
   and incident follow-through, with concise Slack communication.
-- Sentry, Linear, GitHub, PostHog, and Render MCP entries.
+- Sentry, Linear, GitHub, PostHog, Render and Taikan (agent proposals) MCP
+  entries.
 - Slack credential prompts for every agent. The entrypoint requires Slack
   tokens and an explicit owner allowlist, and strips legacy platform variables.
 - Opus 5 for requested engineering work; no automatic digest or monitoring.
@@ -97,6 +98,7 @@ no fallback to another chat platform.
 | PostHog | `POSTHOG_API_KEY` must be a personal key with access restricted to Taikan, not the ingestion/project key. The endpoint uses `readonly=true`. Verify project identity and a bounded aggregate query. |
 | Render | Remote MCP at `https://mcp.render.com/mcp`, `Authorization: Bearer ${RENDER_API_KEY}`. Create the key in Render account settings, scoped to the Taikan workspace with the "Read only" preset. Verify workspace identity and one service/log read. |
 | GitHub | `GITHUB_TOKEN`, read-only repository content and Actions access. The MCP sends it as a header. Hermes strips it from terminal commands, so on boot the entrypoint stores it in `~/.config/gh/hosts.yml` (0600) and points git's `https://github.com` credential helper at `gh`; `gh` and `git clone` then work from the terminal. Removing the variable deletes the stored copy on the next boot. Verify the target repo and one CI run. |
+| Taikan | Remote MCP at `https://api.taikan.fit/agent/mcp`, `Authorization: Bearer ${TAIKAN_AGENT_KEY}`. Create the key in the admin app (`https://admin.taikan.fit` → Agent keys; shown once) and store it with `scripts/bootstrap.sh eng`. The key can only call `propose_action` and `proposal_status`: it proposes a catalog write (fix-bookings, fix-orphaned-forms, rebuild-cache, refund, reset-password), Saar approves or rejects it in the admin app, and the API executes it as him. A proposal whose run never reported back within 10 minutes, or a refund the provider gave no answer for, ends `failed` with outcome `unknown`: its effect must be checked before anyone proposes it again. It reaches no other Taikan route. The entrypoint refuses it in every narrow bot. Revoke it in the same admin page. Verify `tools/list` shows the two tools and `proposal_status` on a made-up id answers `agent_proposal_not_found`; do not create a test proposal against production. See the Taikan repo's `docs/features/agent-proposals/`. |
 
 Render needs no CLI in the agent image. Sentry needs an OAuth login in the
 running bot's Hermes profile; its token lands in eng's `/data`:

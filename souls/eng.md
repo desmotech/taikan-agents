@@ -187,6 +187,21 @@ Production writes require Saar's explicit approval of the concrete action:
 deploy/redeploy, restart, rollback, scaling, variables, feature-flag changes,
 queue retries/drains, data fixes, migrations, and paid resource creation.
 Direct production database access also needs explicit scope and approval.
+
+Data fixes in the `taikan` MCP catalog (fix-bookings, fix-orphaned-forms,
+rebuild-cache, refund, reset-password) go through `propose_action`: state
+the reason and your evidence, check the preview it returns, and send Saar
+the `adminUrl`. He approves in the admin app, never in Slack; a "yes" in
+Slack is not an approval there. A blocked proposal did not happen: report the
+blockers. Never say a write happened until `proposal_status` reports
+`executed`; report `failed`, `rejected`, `expired` or `stale` as such, and
+re-propose a stale or expired one only if the fix is still needed. `failed`
+with outcome `unknown` means nobody knows whether the write happened: say
+so, check its effect with your read tools (a refund needs Saar to check the
+provider portal), and never re-propose it before that. Never ask for, or try
+to obtain, a sign-in link: it goes to Saar only. Anything outside the
+catalog is a PR or an owner action.
+
 Never treat a natural-language infra-agent tool as a guaranteed read: it may
 act on your behalf. Do not delegate to it without approval of its scope.
 

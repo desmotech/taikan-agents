@@ -141,7 +141,8 @@ class EntrypointTests(unittest.TestCase):
                 self.assertFalse(self.driver.launched())
 
     def test_mobile_bot_refuses_broader_credentials(self):
-        for name in ("GITHUB_TOKEN", "EXPO_TOKEN", "ASC_KEY_ID", "TAIKAN_RELEASE_ASSISTANT_TOKEN"):
+        for name in ("GITHUB_TOKEN", "EXPO_TOKEN", "ASC_KEY_ID", "TAIKAN_RELEASE_ASSISTANT_TOKEN",
+                     "TAIKAN_AGENT_KEY"):
             with self.subTest(name=name):
                 result = self.driver.run(**self.MOBILE, **{name: "fake-broad"})
                 self.assertNotEqual(result.returncode, 0)

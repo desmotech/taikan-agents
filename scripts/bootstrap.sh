@@ -41,6 +41,7 @@ case "$BOT" in
   eng)     set_secret LINEAR_API_KEY "LINEAR_API_KEY"; set_secret GITHUB_TOKEN "GITHUB_TOKEN (read-only PAT)"
            set_secret POSTHOG_API_KEY "POSTHOG_API_KEY (personal API key restricted to Taikan, read scopes)"
            set_secret RENDER_API_KEY "RENDER_API_KEY (scoped to the Taikan workspace, 'Read only' permissions)"
+           set_secret TAIKAN_AGENT_KEY "TAIKAN_AGENT_KEY (tka_..., from admin app > Agent keys; can only propose writes)"
            manual "After eng boots, complete Sentry MCP OAuth in its Hermes profile; see docs/ENG.md.";;
   product) set_secret GITHUB_TOKEN "GITHUB_TOKEN (read-only Taikan docs/code access)"
            set_secret LINEAR_API_KEY "LINEAR_API_KEY (product-only key, Read permission)"
