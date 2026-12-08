@@ -1,7 +1,7 @@
 # analyst - product analytics / instrumentation quality. Model: Claude Sonnet 5.
 # Only tool: the official PostHog remote MCP. No Sentry. No database.
 # Shared base: keys verified against the Hermes docs (see docs/RESEARCH.md).
-# Secrets are never here. They come from Railway Variables via ${HERMES_HOME}/.env
+# Secrets are never here. They come from the bot's env file via ${HERMES_HOME}/.env
 # and the process environment. ${VAR} in mcp_servers.*.headers resolves from both.
 
 timezone: "Asia/Jerusalem"

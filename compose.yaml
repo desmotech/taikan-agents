@@ -1,0 +1,83 @@
+# One container per bot on the taikan-agents Hetzner box. scripts/deploy.sh
+# ships this tree to ${AGENTS_ROOT}/repo and runs one service at a time.
+#
+#   ${AGENTS_ROOT}/env/<bot>.env   secrets, 0600 root, written by scripts/bootstrap.sh
+#   ${AGENTS_ROOT}/data/<bot>      the bot's /data: memories, sessions, OAuth tokens, usage ledger
+#
+# Never publish a port or mount the Docker socket: the agent has a shell, and the
+# socket is root on the host, where every bot's credentials live.
+name: taikan-agents
+
+x-agent: &agent
+  build: .
+  image: taikan-agents:latest
+  restart: unless-stopped
+  stop_grace_period: 30s
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-agent-env: &agent-env
+  HOME: /data
+  HERMES_HOME: /data/.hermes
+  TZ: Asia/Jerusalem
+  GATEWAY_ALLOW_ALL_USERS: "false"
+  SLACK_ALLOW_ALL_USERS: "false"
+  GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
+
+services:
+  eng:
+    <<: *agent
+    mem_limit: 3g
+    environment: { <<: *agent-env, BOT: eng }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/eng.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/eng:/data"]
+
+  product:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: product }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/product.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/product:/data"]
+
+  marketing:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: marketing }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/marketing.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/marketing:/data"]
+
+  ops:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: ops }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/ops.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/ops:/data"]
+
+  scout:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: scout }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/scout.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/scout:/data"]
+
+  analyst:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: analyst }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/analyst.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/analyst:/data"]
+
+  release:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: release }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/release.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/release:/data"]
+
+  mobile:
+    <<: *agent
+    mem_limit: 1g
+    environment: { <<: *agent-env, BOT: mobile }
+    env_file: [{ path: "${AGENTS_ROOT:-/srv/taikan-agents}/env/mobile.env", required: false }]
+    volumes: ["${AGENTS_ROOT:-/srv/taikan-agents}/data/mobile:/data"]

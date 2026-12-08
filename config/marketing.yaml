@@ -1,6 +1,6 @@
 # marketing - Hebrew content drafts. Model: Claude Sonnet 5. No external tools.
 # Shared base: keys verified against the Hermes docs (see docs/RESEARCH.md).
-# Secrets are never here. They come from Railway Variables via ${HERMES_HOME}/.env
+# Secrets are never here. They come from the bot's env file via ${HERMES_HOME}/.env
 # and the process environment. ${VAR} in mcp_servers.*.headers resolves from both.
 
 timezone: "Asia/Jerusalem"

@@ -314,7 +314,7 @@ def hand_over_volume(root, uid, gid, keep):
     """Give the agent its volume, except the supervisor's own directory.
 
     Runs every boot: older volumes, and files an operator writes as root
-    (for example through a Railway shell), would otherwise be unreadable to
+    (for example over `docker compose exec`), would otherwise be unreadable to
     Hermes. Only mismatched entries are changed; links are never followed.
     """
     def own(path):

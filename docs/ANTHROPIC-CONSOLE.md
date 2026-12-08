@@ -29,7 +29,7 @@ the agent: `taikan-agents-eng`, `taikan-agents-ops`, and so on.
   know which agent moved it, not just that something did.
 - **Revocation.** Killing eng's key must not kill the other four.
 
-Each Railway service already takes its own `ANTHROPIC_API_KEY` variable, so one
+Each bot's env file already takes its own `ANTHROPIC_API_KEY`, so one
 key per agent costs nothing to run.
 
 ## 3. Do not reuse the agent key for Claude Code
@@ -53,9 +53,9 @@ than a dashboard nobody opens.
 ## Key handling
 
 The key is typed at the hidden prompt in `scripts/bootstrap.sh` and piped to
-`railway variable set --stdin`. The real provider key stays in the cost supervisor; Hermes receives a
+merged over ssh stdin into the bot's env file on the box. The real provider key stays in the cost supervisor; Hermes receives a
 local proxy credential. It must never be pasted into chat, echoed, or committed. If one leaks, revoke it in the Console first and
-rotate the Railway variable second - in that order.
+rewrite the env-file value second (`scripts/bootstrap.sh <bot>`, then `scripts/deploy.sh <bot>`) - in that order.
 
 ## Cost calibration (standard API prices, 2026-09-22)
 
@@ -70,11 +70,10 @@ admits only these reviewed model IDs. Real Hermes client routing is
 checked offline in CI; a paid task and provider-billing reconciliation remain
 activation checks. See [pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 
-Railway adds roughly $3-8/month per service for the container, plus $0.15/GB for
-the volume, whether or not the agent does anything. That idle cost is the price
-of the always-on Slack interface; it is the main thing a managed-agent
-platform would have avoided. The tradeoff was taken deliberately - see
-`docs/WEBHOOKS.md` and the decision note below.
+The Hetzner server bills whether or not the agents do anything. That idle cost
+is the price of the always-on Slack interface; it is the main thing a
+managed-agent platform would have avoided. The tradeoff was taken deliberately
+- see `docs/WEBHOOKS.md` and the decision note below.
 
 ## Why this repo and not Anthropic's Managed Agents
 

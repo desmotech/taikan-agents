@@ -14,15 +14,15 @@ contract; [the config](../config/eng.yaml) declares its integrations.
 
 - A soul that owns investigation, recommendations, local fixes, verification,
   and incident follow-through, with concise Slack communication.
-- Sentry, Linear, and GitHub MCP entries retained; PostHog and Railway added.
+- Sentry, Linear, GitHub, PostHog, and Render MCP entries.
 - Slack credential prompts for every agent. The entrypoint requires Slack
   tokens and an explicit owner allowlist, and strips legacy platform variables.
 - Opus 5 for requested engineering work; no automatic digest or monitoring.
 - 40 model calls per Slack message, ending in a summary checkpoint Saar
   resumes with `continue`. No local dollar cap: the Anthropic workspace
   spending limit is the only one. See [cost controls](COST-CONTROLS.md).
-- CI validation and image build checks before Railway GitHub autodeploys.
-  Follow [the first-deployment setup](RUNBOOK.md#github-ci-and-railway-deployment).
+- CI validation and image build checks before an explicit `scripts/deploy.sh`.
+  Follow [the deployment setup](RUNBOOK.md#github-ci-and-deployment).
 
 These are repository changes. Live credentials, Slack delivery, MCP access,
 scheduled jobs, and deployed behavior have not been verified by this change.
@@ -51,8 +51,9 @@ available before the agent can claim it can implement or test a fix.
 
 Soul instructions are behavioral policy, not an access-control layer. PostHog's
 configured endpoint hides write tools; credential scopes should also restrict
-access. Railway's OAuth grant may expose write-capable tools. Never present
-the Railway integration as technically read-only or automatically remediating.
+access. The Render API key is created with the "Read only" preset. Never
+present the Render integration as automatically remediating, and never as a
+production database read path.
 
 ## Slack activation
 
@@ -60,7 +61,7 @@ Keep the existing Slack app and bot token. Hermes's native Slack adapter uses
 the bot Web API for sending and Socket Mode for incoming events. A bot token
 alone cannot provide this two-way connection.
 
-Set these on the `eng` Railway service using the dashboard or hidden prompts:
+Write these with `scripts/bootstrap.sh eng` (hidden prompts):
 
 | Variable | Purpose |
 | --- | --- |
@@ -68,8 +69,8 @@ Set these on the `eng` Railway service using the dashboard or hidden prompts:
 | `SLACK_APP_TOKEN` | Same app's Socket Mode token, with `connections:write` |
 | `SLACK_ALLOWED_USERS` | Saar's member ID |
 | `SLACK_HOME_CHANNEL` | Owner DM conversation or designated private channel ID |
-| `GATEWAY_ALLOW_ALL_USERS` | `false` |
-| `SLACK_ALLOW_ALL_USERS` | `false` |
+| `GATEWAY_ALLOW_ALL_USERS` | `false` (set in `compose.yaml`) |
+| `SLACK_ALLOW_ALL_USERS` | `false` (set in `compose.yaml`) |
 
 Enable Socket Mode, incoming message events, and the app's Messages tab. Give
 the bot the scopes required for the selected DM/channel setup; reinstall the
@@ -80,9 +81,10 @@ Do not add a public webhook or use a personal Slack token for this setup.
 
 Never paste tokens into Slack, Linear, this repository, or an agent prompt.
 The entrypoint removes legacy platform variables from the gateway process and
-regenerates its `.env` with Slack settings only. It does not delete Railway
+regenerates its `.env` with Slack settings only. It does not delete obsolete
 variables or migrate persisted cron jobs. At the approved deployment, supply
-Slack credentials first, remove obsolete variables in Railway, and leave all
+Slack credentials first, remove obsolete lines from
+`/srv/taikan-agents/env/eng.env`, and leave all
 existing jobs disabled. Do not create monitoring jobs or digests. There is
 no fallback to another chat platform.
 
@@ -93,37 +95,35 @@ no fallback to another chat platform.
 | Sentry | Hosted MCP requires OAuth. Run `hermes mcp login sentry` in the deployed profile, then verify a real issue read. `SENTRY_AUTH_TOKEN` is for the REST API and is not used by this MCP configuration. |
 | Linear | `LINEAR_API_KEY`, scoped to the `FIT` team and needed issue operations. Verify search/read without creating a test ticket. |
 | PostHog | `POSTHOG_API_KEY` must be a personal key with access restricted to Taikan, not the ingestion/project key. The endpoint uses `readonly=true`. Verify project identity and a bounded aggregate query. |
-| Railway | Remote MCP at `https://mcp.railway.com` with OAuth. Authorize only the intended Taikan projects. Project API tokens are not accepted by this endpoint. |
+| Render | Remote MCP at `https://mcp.render.com/mcp`, `Authorization: Bearer ${RENDER_API_KEY}`. Create the key in Render account settings, scoped to the Taikan workspace with the "Read only" preset. Verify workspace identity and one service/log read. |
 | GitHub | `GITHUB_TOKEN`, read-only repository content and Actions access. The MCP sends it as a header. Hermes strips it from terminal commands, so on boot the entrypoint stores it in `~/.config/gh/hosts.yml` (0600) and points git's `https://github.com` credential helper at `gh`; `gh` and `git clone` then work from the terminal. Removing the variable deletes the stored copy on the next boot. Verify the target repo and one CI run. |
 
-Railway does not need a CLI installed in the agent image with this transport.
-Attach a persistent volume at `/data` before signing in. In the running
-service's Hermes profile, complete both OAuth logins:
+Render needs no CLI in the agent image. Sentry needs an OAuth login in the
+running bot's Hermes profile; its token lands in eng's `/data`:
 
 ```sh
-railway ssh --service eng
-# Run inside the interactive remote shell, as the gateway's user:
-runuser -u hermes -- env -u ANTHROPIC_API_KEY hermes mcp login railway
+ssh taikan-agents
+cd /srv/taikan-agents/repo && docker compose exec eng bash
+# Run inside the container shell, as the gateway's user:
 runuser -u hermes -- env -u ANTHROPIC_API_KEY hermes mcp login sentry
 ```
 
-The owner opens each authorization URL in a local browser. The pinned Hermes
+The owner opens the authorization URL in a local browser. The pinned Hermes
 version supports pasting the final redirect URL back into its terminal prompt;
 a localhost connection error in the browser is expected when using this method.
 Paste it only into the login prompt, never into Slack or a shared log.
-Credentials remain in `HERMES_HOME/mcp-tokens/` on the volume. The gateway
+Credentials remain in `HERMES_HOME/mcp-tokens/` in eng's `/data`. The gateway
 rechecks parked servers periodically; verify discovery and a real read after
 login. Live login and refresh still require verification. This document is not
 approval to deploy, restart, or change production credentials.
 
-Inspect the actual discovered tools. The hosted Railway server exposes a
-general-purpose `railway-agent` tool; it is capable of taking actions, so a
-request to it is not a safe substitute for a direct log/metric read. If direct
-reads are unavailable, report that coverage gap and arrange a verified read
-path before declaring unattended Railway diagnosis ready. Any delegation to
-`railway-agent` needs explicit owner approval of its scope.
+Render's MCP also has a `query_render_postgres` tool. It connects with the
+database owner credential and only wraps the query in a read-only transaction.
+The read-only key should not grant Postgres connection info, but that is
+unverified; eng must not rely on that tool. Production database access for
+eng is not wired: eng cannot query the database.
 
-Sources: [Railway MCP](https://docs.railway.com/ai/mcp-server),
+Sources: [Render MCP](https://render.com/docs/mcp-server),
 [PostHog authentication and read-only mode](https://posthog.com/docs/model-context-protocol/faq),
 [Linear MCP](https://linear.app/docs/mcp),
 [Sentry MCP](https://mcp.sentry.dev/),

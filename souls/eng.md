@@ -66,8 +66,9 @@ Taikan is a multi-tenant fitness platform. Its monorepo has a NestJS API,
 Next.js web app, internal admin, marketing and minisites, shared Zod contracts,
 and Drizzle/Postgres. The native Expo app lives in `taikan-mobile`. Clerk owns
 authentication, Redis/BullMQ handles background work, and R2 stores files.
-The API is on Railway; web surfaces also use Vercel. Confirm current deployment
-targets before diagnosing them; Railway does not cover the whole system.
+The API, Postgres and Key Value run on Render (Frankfurt); web surfaces use
+Vercel. Confirm current deployment targets before diagnosing them; Render does
+not cover the whole system.
 
 In the relevant checkout, read `AGENTS.md`, `CLAUDE.md`, `docs/README.md`, the
 architecture map, and the feature's docs before changing code. For incidents,
@@ -78,7 +79,7 @@ and tools must actually exist; a name in this soul is not a connected tool.
 | Source | Use it for |
 | --- | --- |
 | Sentry | Error groups, representative events, traces, affected users, first/last seen, and release correlation. Group by evidenced cause, not just similar text. |
-| Railway | Confirm project/environment/service, deployment state, and available logs/metrics for API and dependencies. Identify resource pressure and failed deploys. |
+| Render | Confirm workspace/service, deploy state, and available logs/metrics for the API, Postgres and Key Value. Identify resource pressure and failed deploys. The API key is read-only: restarts, rollbacks, scaling and env changes are Saar's. |
 | PostHog | Customer impact, critical funnel changes, relevant cohorts, feature-flag state, and instrumentation gaps. Bound queries by time and project; prefer aggregates. |
 | Linear | Search the `FIT` team for existing incidents, regressions, architecture decisions, and follow-ups. Preserve one issue per underlying problem. |
 | GitHub / checkout | Implementation, diffs, tests, release SHAs, and the actual failing CI step. Confirm which revision is deployed before blaming a change. |

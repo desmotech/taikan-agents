@@ -49,7 +49,6 @@ class EntrypointTests(unittest.TestCase):
             "cron/jobs.json": "existing schedules",
             "state.db": "existing state",
             "auth.json": "existing auth",
-            "mcp-tokens/railway.json": "existing Railway OAuth",
             "mcp-tokens/sentry.json": "existing Sentry OAuth",
             ".initialized": "original initialization",
         }
@@ -84,26 +83,6 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(store["credential_pool"], {"anthropic": [guarded]})
         self.assertEqual(store["providers"], {})
         self.assertEqual(self.driver.read_state("mcp-tokens/sentry.json"), "existing Sentry OAuth")
-
-    def test_railway_without_data_volume_refuses_to_start(self):
-        for mount in (None, "/wrong-path"):
-            with self.subTest(mount=mount):
-                result = self.driver.run(
-                    RAILWAY_ENVIRONMENT_ID="test-environment",
-                    RAILWAY_VOLUME_MOUNT_PATH=mount,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("persistent Railway volume at /data", result.stderr)
-                self.assertFalse(self.driver.launched())
-                self.assertFalse(self.driver.state_exists(".initialized"))
-
-    def test_railway_with_data_volume_starts(self):
-        result = self.driver.run(
-            RAILWAY_ENVIRONMENT_ID="test-environment",
-            RAILWAY_VOLUME_MOUNT_PATH="/data",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.driver.launched())
 
     def test_incomplete_slack_setup_is_rejected_without_fallback(self):
         cases = [

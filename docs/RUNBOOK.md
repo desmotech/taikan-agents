@@ -6,8 +6,29 @@
 > older scheduling instructions below do not enable them.
 
 
-For the founder. Every command was checked against `railway --help` (5.45.7)
-or the Hermes docs; see `RESEARCH.md` for sources.
+For the founder. Hermes commands were checked against the Hermes docs; see
+`RESEARCH.md` for sources. Hosting commands match `scripts/bootstrap.sh`,
+`scripts/deploy.sh`, and `scripts/logs.sh`.
+
+## The box
+
+One Hetzner CX23 in Helsinki, IPv4 `5.222.82.76`, ssh alias `taikan-agents`
+(root, key-only SSH, password login off). Ubuntu 26.04, IPv6 disabled, ufw
+allows inbound SSH only, Docker and Compose from Ubuntu packages (patched by
+unattended-upgrades), 4 GB swap, Hetzner Backups on. Rebuilding or deleting
+the server wipes its local disk.
+
+```
+/srv/taikan-agents/repo          deployed tree, replaced on each deploy
+/srv/taikan-agents/env/<bot>.env secrets, 0600, written by scripts/bootstrap.sh
+/srv/taikan-agents/data/<bot>    the bot's /data: memories, sessions, OAuth tokens, usage ledger
+```
+
+`compose.yaml` (project `taikan-agents`) has one service per bot, image
+`taikan-agents:latest`, `restart: unless-stopped`, rotated json-file logs, and
+`mem_limit` 3g for eng, 1g for the others. It sets `BOT`, `HOME=/data`,
+`HERMES_HOME=/data/.hermes`, `TZ`, both allow-all flags `false`, and
+`GIT_COMMIT_SHA`. No ports are published and the Docker socket is not mounted.
 
 ## Slack: every agent
 
@@ -19,7 +40,7 @@ The entrypoint requires both tokens and a nonempty owner allowlist.
 
 See [ENG.md](ENG.md#slack-activation) for app setup. The same Slack steps apply
 to all agents; use separate app/bot tokens per agent. `eng` additionally uses
-Sentry, PostHog, Railway, Linear, and GitHub. `product` uses GitHub docs/code,
+Sentry, PostHog, Render, Linear, and GitHub. `product` uses GitHub docs/code,
 Linear, PostHog aggregates, and public web research; its first-run knowledge
 workflow is in [PRODUCT.md](PRODUCT.md). Live activation is separate from
 editing souls or config.
@@ -30,48 +51,43 @@ editing souls or config.
    authority. Keep it below Hermes's default 20,000-character context limit.
 2. `config/<bot>.yaml`: copy the closest existing one, set `model.default`,
    add `mcp_servers` if it needs tools. Secrets go in as `${ENV_VAR}`.
-3. `scripts/bootstrap.sh`: if the bot needs extra secrets, add a `case` line.
-   Validate locally, then commit/push when authorized. The service builds from
-   GitHub, so publishing to an existing service's branch can trigger deployment.
-4. When deployment is authorized, add a service in the existing agent project
-   using the GitHub setup below, with `BOT=<bot>` and its own Slack credentials
-   and `/data` volume. `scripts/bootstrap.sh <bot>` is an alternative that also
-   creates live resources. Confirm actual Slack delivery and integration reads.
-   If it needs cron, see below.
+3. `scripts/bootstrap.sh`: if the bot needs extra secrets, add a `case` line,
+   and add a service to `compose.yaml`. Validate locally, then merge when
+   authorized. Merging does not deploy.
+4. When deployment is authorized, follow the deployment steps below with the
+   bot's own Slack credentials. Confirm actual Slack delivery and integration
+   reads. If it needs cron, see below.
 
-## GitHub CI and Railway deployment
+## GitHub CI and deployment
 
-The normal deployment path is GitHub → Actions → Railway. The `CI` workflow
+The deployment path is GitHub → Actions → `scripts/deploy.sh`. The `CI` workflow
 runs on pull requests and every push to `main`. It validates the fleet assets,
 tests the entrypoint with fake credentials and isolated state, builds the actual
 Dockerfile, and checks that Slack, MCP, and Anthropic dependencies import.
-It does not connect to Slack, call a model, or deploy from GitHub Actions.
+It does not connect to Slack, call a model, or deploy. Nothing deploys on push.
 
-For the first deployment:
+To deploy a bot:
 
-1. Create the separate `taikan-agents` Railway project. Add one service from
-   `desmotech/taikan-agents`, named `eng`, connected to `main` at the repo root.
-2. Mount a persistent volume at `/data` and keep one replica. The entrypoint
-   checks Railway's `RAILWAY_VOLUME_MOUNT_PATH` and refuses an absent or wrong
-   mount. Do not manually set this Railway-provided variable.
-3. Set `BOT=eng`, `TZ=Asia/Jerusalem`, `GATEWAY_ALLOW_ALL_USERS=false`, and
-   `SLACK_ALLOW_ALL_USERS=false`. Add `ANTHROPIC_API_KEY` and the Slack values
-   from [ENG.md](ENG.md). Add the integration credentials there as available.
-   Docker supplies `HOME=/data` and `HERMES_HOME=/data/.hermes`.
-4. Enable **Wait for CI** in the service's source settings. Keep autodeploy
-   enabled. Accept updated Railway GitHub App permissions if prompted.
-5. Leave `HERMES_GIT_REF` unset so Railway uses the Dockerfile's tested pin.
-   Confirm a green CI run, then inspect the first deployment's boot and perform
+1. `scripts/bootstrap.sh <bot>` prompts for its secrets (hidden; empty keeps
+   the current value) and merges them into `/srv/taikan-agents/env/<bot>.env`
+   over ssh stdin. A new file starts with `TAIKAN_AGENT_ENABLED=false`.
+   Non-secret settings live in `compose.yaml`.
+2. After the [cost-control prerequisites](COST-CONTROLS.md), enable it:
+   `ssh taikan-agents`, edit that file to `TAIKAN_AGENT_ENABLED=true`.
+3. Merge the change to `main` and wait for a green `CI` run on that commit.
+4. From a clean checkout at that commit, `scripts/deploy.sh <bot>`. It refuses
+   a dirty tree, a HEAD not on `origin/main`, or a SHA whose `CI` run is not
+   `success` (checked with `gh`). It ships `git archive` of HEAD to
+   `/srv/taikan-agents/repo` (the box holds no GitHub credential), then runs
+   `docker compose up -d --build <bot>` if the env file enables it. Otherwise it
+   builds only and keeps the bot stopped: a disabled bot exits 0, and
+   `unless-stopped` would restart it forever.
+5. Inspect the boot with `scripts/logs.sh <bot> -n 100` and, for eng, perform
    [the activation checks](ENG.md#activation-checks).
 
-The first source connection can start a build before these settings are ready;
-the gateway refuses to start without its volume, Slack tokens, and owner allowlist.
-Configure the service and deploy the latest passing commit once ready.
-
-No Railway token belongs in GitHub Actions. Railway's repository integration
-performs deployment. CI does not cancel `main` runs; failed validation/builds
-must block deployment. [Railway's Wait for CI documentation](https://docs.railway.com/deployments/github-autodeploys)
-describes its treatment of workflow conclusions.
+`scripts/deploy.sh <bot> --restart` restarts the container without shipping or
+rebuilding. `--stop` stops it; it stays stopped across reboots until the next
+deploy. No deploy credential belongs in GitHub Actions.
 
 Run the fast checks locally with Python 3.11 or newer:
 
@@ -83,16 +99,36 @@ python -m unittest discover -s tests -v
 
 ## Change a soul and ship it
 
-Edit `souls/<bot>.md`, commit, `git push`. Railway rebuilds and redeploys the
-service; the entrypoint copies the new file over `SOUL.md` on boot. Confirm with
+Edit `souls/<bot>.md`, merge, wait for green CI, `scripts/deploy.sh <bot>`.
+The entrypoint copies the new file over `SOUL.md` on boot. Confirm with
 `scripts/logs.sh <bot> -n 50` and look for `Installed SOUL.md and config.yaml`.
 Same for `config/<bot>.yaml`. No `hermes` command is needed.
 
-## Cron jobs (registered once per service, stored on the volume)
+## Shell into a bot
 
-Hermes has no declarative cron files. Register over Railway SSH, once. They
+```sh
+ssh taikan-agents
+cd /srv/taikan-agents/repo && docker compose exec <bot> bash
+```
+
+The shell is root with the real Anthropic key in its environment, while the
+gateway runs as the unprivileged `hermes` user. Run Hermes commands as that
+user and without the key, so files they write stay readable to the gateway:
+
+```sh
+runuser -u hermes -- env -u ANTHROPIC_API_KEY hermes <cmd>
+```
+
+The short `hermes <cmd>` form in this runbook also works; anything it writes as
+root is handed back to `hermes` on the next boot, so restart the bot if the
+gateway must see it immediately. One-off commands from the box:
+`docker compose exec <bot> hermes <cmd>` in `/srv/taikan-agents/repo`.
+
+## Cron jobs (registered once per bot, stored in its /data)
+
+Hermes has no declarative cron files. Register from the bot's shell, once. They
 persist in `/data/.hermes/cron/jobs.json` across deploys. `--deliver slack`
-sends to `SLACK_HOME_CHANNEL`. Times are in the service's `timezone`
+sends to `SLACK_HOME_CHANNEL`. Times are in the bot's `timezone`
 (`Asia/Jerusalem`).
 
 Inspect `hermes cron list` first. If eng's morning digest already exists,
@@ -100,18 +136,18 @@ update its prompt and delivery using the installed `hermes cron edit --help`;
 do not create a second job. The command below is for a missing job only.
 
 ```
-# eng: morning digest 07:30
-railway ssh --service eng -- hermes cron create "30 7 * * *" \
+# eng: morning digest 07:30 (in eng's shell)
+hermes cron create "30 7 * * *" \
   "Morning digest per SOUL.md: unresolved incidents, new regressions, failed deploys or CI, performance changes, and decisions waiting on Saar. Read connected sources for the last 24h, link FIT issues, and report coverage gaps. Say Quiet night only after successful checks with no actionable findings." \
   --name "morning-digest" --deliver slack
 
-# ops: daily watchdog 08:00, silence is a pass
-railway ssh --service ops -- hermes cron create "0 8 * * *" \
+# ops: daily watchdog 08:00, silence is a pass (in ops' shell)
+hermes cron create "0 8 * * *" \
   "Run the daily checks from your soul: GitHub Actions minutes, Sentry quota, Railway usage, last night's Postgres backup in R2 (exists, under 26h old, non-zero, size vs previous). If every check passes reply exactly: [SILENT]. Otherwise report only the crossed thresholds." \
   --name "daily-watchdog" --deliver slack
 
-# scout: weekly report, Sunday 09:00
-railway ssh --service scout -- hermes cron create "0 9 * * 0" \
+# scout: weekly report, Sunday 09:00 (in scout's shell)
+hermes cron create "0 9 * * 0" \
   "Weekly market report: pricing and feature changes at Arbox, Boostaff, TrueCoach since last week, and up to five Israeli fitness industry news items. Diff against your memory. If nothing changed say so in one line." \
   --name "weekly-report" --deliver slack
 ```
@@ -127,7 +163,7 @@ refuses Expo, store, signing, GitHub, database, and infrastructure credentials.
 Register a read-only monitor if desired:
 
 ```
-railway ssh --service release -- hermes cron create "*/15 * * * *" \
+hermes cron create "*/15 * * * *" \
   "Monitor branded-app releases using release-client.py list. Report only status changes and actionable owner-safe blockers. Never execute an operation. If nothing changed reply exactly: [SILENT]." \
   --name "release-status-monitor" --deliver slack
 ```
@@ -182,22 +218,22 @@ actions. Play release notes are not set; EAS uploads none. EAS submits Android
 builds to the internal track as drafts, so they reach production without
 internal-tester exposure.
 
-Manage: `railway ssh --service <bot> -- hermes cron list|pause <id>|resume <id>|run <id>|remove <id>`.
+Manage, in the bot's shell: `hermes cron list|pause <id>|resume <id>|run <id>|remove <id>`.
 
 ## Logs and a stuck gateway
 
 - Stream: `scripts/logs.sh eng`. Last 200 lines: `scripts/logs.sh eng -n 200`.
-  Build logs: `scripts/logs.sh eng --build`. Errors only:
-  `railway logs --service eng --latest --filter "@level:error"`.
-- Hermes' own logs are on the volume: `railway ssh --service eng -- tail -n 100 /data/.hermes/logs/gateway.log`
+  Build output prints during `scripts/deploy.sh`.
+- Hermes' own logs are in its `/data`:
+  `ssh taikan-agents tail -n 100 /srv/taikan-agents/data/eng/.hermes/logs/gateway.log`
   (secrets are redacted there by Hermes).
 - Stuck (no replies, no errors): `scripts/deploy.sh eng --restart`. Restarts
-  the container without rebuilding. The volume is untouched.
-- Still stuck: `railway ssh --service eng -- hermes doctor`, then
+  the container without rebuilding. `/data` is untouched.
+- Still stuck: `hermes doctor` in eng's shell, then
   `scripts/deploy.sh eng` for a full rebuild from the latest commit.
 - Bot ignores you: check `SLACK_ALLOWED_USERS` against your Slack member ID
-  and follow [ENG.md](ENG.md). Inspect only the needed setting in the dashboard;
-  `railway variable list` can expose every secret. Inspect pending pairing
+  and follow [ENG.md](ENG.md). Read only the needed line of the env file;
+  `cat` of the whole file exposes every secret. Inspect pending pairing
   requests with `hermes pairing list`; approve only the verified owner.
 - Eng stopped mid-task with a summary instead of a result: it reached the
   40-call checkpoint for that Slack message. Nothing failed and nothing was
@@ -210,15 +246,12 @@ Manage: `railway ssh --service <bot> -- hermes cron list|pause <id>|resume <id>|
   that member ID is not allowed. Set `SLACK_ALLOWED_USERS` to the owner's raw
   member ID (comma-separated IDs for multiple authorized owners), with no
   quotes, mentions, display names, or channel IDs. Keep allow-all disabled.
-- `Gateway shutting down` can be the old instance's notification during a
-  deployment. Correlate its time with Railway's removed deployment and
-  `Stopping Container` log; inspect the newest deployment before concluding
-  the replacement failed.
-- Railway reports stderr lines as errors even when Hermes labels them WARNING.
-  Read the inner message and deployment status.
-- Sentry and Railway MCP park until their first OAuth login. Follow
-  [ENG.md](ENG.md#integrations) after attaching `/data`; a REST API token is
-  not a substitute for Sentry MCP OAuth.
+- `Gateway shutting down` is the old container's notification during a
+  deploy or restart. Check the newest container's logs before concluding the
+  replacement failed.
+- Sentry MCP parks until its first OAuth login. Follow
+  [ENG.md](ENG.md#integrations); a REST API token is not a substitute for
+  Sentry MCP OAuth.
 - SQLite's WAL-reset warning means Hermes selected `journal_mode=DELETE` to
   avoid the affected WAL path. It is not a startup failure. Fix the linked
   SQLite runtime in a tested image rebuild (3.51.3+ or a documented fixed
@@ -229,49 +262,36 @@ Manage: `railway ssh --service <bot> -- hermes cron list|pause <id>|resume <id>|
   needed, add `mpim:history` and `mpim:read`, subscribe to `message.mpim`, and
   reinstall the app. The `client` / `token` Bolt warning is nonfatal.
 
-## Inspect the volume
+## Inspect a bot's /data
+
+In eng's shell:
 
 ```
-railway ssh --service eng -- ls -la /data/.hermes
-railway ssh --service eng -- cat /data/.hermes/SOUL.md        # should match souls/eng.md
-railway ssh --service eng -- cat /data/.hermes/memories/MEMORY.md
-railway ssh --service eng -- hermes cron list
-railway ssh --service eng -- hermes status
-railway volume list --service eng
+ls -la /data/.hermes
+cat /data/.hermes/SOUL.md        # should match souls/eng.md
+cat /data/.hermes/memories/MEMORY.md
+hermes cron list
+hermes status
 ```
-`railway volume files list|download` can pull files without SSH.
-`railway ssh --service eng -- hermes backup --quick` snapshots config, state.db,
-`.env`, auth and cron jobs into `/data/.hermes/backups/`.
+On the box the same files are under `/srv/taikan-agents/data/eng`.
+`hermes backup --quick` snapshots config, state.db, `.env`, auth and cron jobs
+into `/data/.hermes/backups/`.
 
 ## Upgrading Hermes
 
-Never run `hermes update` on Railway. It git-pulls `main` into the image, which
+Never run `hermes update` in a bot. It git-pulls `main` into the image, which
 is thrown away on the next deploy and is not what Git says you run. Instead:
 
 1. Pick a tag from https://github.com/NousResearch/hermes-agent/releases.
 2. Update the Dockerfile's `HERMES_GIT_REF` default, `scripts/bootstrap.sh`, and
    `.env.example` together. Update the verified commit assertion in Dockerfile
    and scripts/validate.py, then pass scripts/verify_runtime.py in the image.
-   Commit and push after approval; CI builds the new
-   runtime before Railway deploys it. Remove any old Railway ref override so
-   the service uses the tested Dockerfile default.
-3. After it boots: `railway ssh --service eng -- hermes config check`, and if it
-   reports new options, `railway ssh --service eng -- hermes config migrate`.
+   Merge after approval and wait for CI to build the new runtime, then
+   `scripts/deploy.sh <bot>`.
+3. After it boots, in the bot's shell: `hermes config check`, and if it
+   reports new options, `hermes config migrate`.
    Note: `config.yaml` is overwritten from Git on the next boot, so copy any
    change migrate makes into `config/eng.yaml` and push it.
-
-Railway SSH is the way to run any one-off `hermes` command against a live
-service. SSH lands as root with the real Anthropic key in its environment, while
-the gateway runs as the unprivileged `hermes` user. Run Hermes commands as that
-user and without the key, so files they write stay readable to the gateway:
-
-```sh
-railway ssh --service <bot> -- runuser -u hermes -- env -u ANTHROPIC_API_KEY hermes <cmd>
-```
-
-The short `railway ssh --service <bot> -- hermes <cmd>` form in this runbook
-also works; anything it writes as root is handed back to `hermes` on the next
-boot, so restart the service if the gateway must see it immediately.
 
 ## Cost per service, and stopping one
 
@@ -286,15 +306,13 @@ record and the per-day query. Each call also logs one line:
 ```
 
 Reconcile those totals against the Console's own usage rather than trusting
-either alone. Railway compute/storage and other paid services are separate.
+either alone. The Hetzner server and other paid services are separate.
 
-To stop eng in Railway: **taikan-agents → eng → Deployments → active
- deployment → ⋮ → Remove**. Wait for Removed. Keep the service and its volume.
-Disconnect the GitHub source if future pushes must not trigger a deployment.
-Revoke the agent's dedicated provider key if spend is still at risk. The new
-entrypoint also defaults off unless `TAIKAN_AGENT_ENABLED=true`.
+To stop a bot: `scripts/deploy.sh <bot> --stop`. It stays stopped across
+reboots until the next deploy; also set `TAIKAN_AGENT_ENABLED=false` in its
+env file so a later deploy builds without starting it. Revoke the agent's
+dedicated provider key if spend is still at risk.
 
-Volume storage continues to bill while the process is stopped. Do not delete
-it: it holds evidence, memory, OAuth state and the recorded usage history.
-Deleting the usage record loses history and nothing else; it never blocked a
-call. See [Railway deployment actions](https://docs.railway.com/deployments/deployment-actions).
+Keep `/srv/taikan-agents/data/<bot>`: it holds evidence, memory, OAuth state
+and the recorded usage history. Deleting the usage record loses history and
+nothing else; it never blocked a call.

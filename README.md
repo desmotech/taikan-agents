@@ -8,15 +8,15 @@
 
 Source of truth for Taikan's always-on AI agents. Each agent is a
 [Hermes Agent](https://hermes-agent.nousresearch.com/) instance running a
-Claude model on Railway, one service per agent, with Slack as the human
-interface for every agent.
+Claude model in Docker Compose on one Hetzner VPS, one container per agent,
+with Slack as the human interface for every agent.
 
 This repo is a fork of
 [lovexbytes/hermes-railway-template](https://github.com/lovexbytes/hermes-railway-template)
 (upstream README: [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md)). The
 fork adds one thing: on every boot the entrypoint copies `souls/$BOT.md` to
-`SOUL.md` and `config/$BOT.yaml` to `config.yaml`. Git wins. State on the
-volume (`memories/`, `skills/`, `sessions/`, `cron/`, `state.db`, `auth.json`)
+`SOUL.md` and `config/$BOT.yaml` to `config.yaml`. Git wins. State in the
+bot's `/data` (`memories/`, `skills/`, `sessions/`, `cron/`, `state.db`, `auth.json`)
 is never touched.
 
 ## Agents
@@ -41,6 +41,7 @@ scripts/    bootstrap/deploy/logs plus restricted release and mobile clients and
 fastlane/   App Store and Play lanes for the mobile bot (run via scripts/mobile-client.py)
 docs/       RESEARCH.md RUNBOOK.md UNVERIFIED.md
 Dockerfile  upstream's, plus COPY souls/, config/, fastlane/, and a pinned fastlane install
+compose.yaml one service per agent on the box; secrets come from its env files
 ```
 
 Automatic cron dispatch is disabled. Existing schedules remain stored for
@@ -59,18 +60,19 @@ syntax, agent YAML and soul assets, gateway startup/access controls, and the
 Docker image with its Slack, MCP, and Anthropic dependencies. No production
 credentials are needed in GitHub.
 
-After explicit reactivation approval, link Railway's `eng` service to this
-repo's `main` branch and enable **Wait for CI** in service settings. Railway builds and deploys after CI succeeds.
-See [the deployment setup](docs/RUNBOOK.md#github-ci-and-railway-deployment).
+Deployment is explicit. After explicit reactivation approval, write the bot's
+secrets with `scripts/bootstrap.sh <bot>`, enable it in its env file on the box,
+merge to `main`, wait for green CI, then run `scripts/deploy.sh <bot>`. Nothing
+deploys on push. See [the deployment setup](docs/RUNBOOK.md#github-ci-and-deployment).
 
 ```
-git push                        # ships a soul or config change (auto-deploy)
+scripts/deploy.sh eng           # ships HEAD (on origin/main, CI green) and rebuilds
 scripts/logs.sh eng             # stream logs
 scripts/deploy.sh eng --restart # kick a stuck gateway
 ```
 
-The Dockerfile pins Hermes by default. Keep `HERMES_GIT_REF` unset in Railway
-to build the same runtime CI tests. Change the pin in Git when upgrading.
+The Dockerfile pins Hermes, and compose builds with that default, so the box
+runs the same runtime CI tests. Change the pin in Git when upgrading.
 
 Start with [docs/RUNBOOK.md](docs/RUNBOOK.md). Open questions are in
 [docs/UNVERIFIED.md](docs/UNVERIFIED.md).
