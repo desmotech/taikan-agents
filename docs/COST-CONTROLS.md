@@ -45,6 +45,8 @@ local ledger.
 | Background review / curator | Off | Off | Config and automatic-review runtime hook |
 | Scheduled dispatch | Off | Off | Runtime scheduler hook; persisted jobs are preserved |
 | Delegation / scheduling tools | Disabled | Disabled | Hermes disabled toolsets |
+| Other built-in toolsets | Skills, code execution, clarify, computer use, image generation, TTS and kanban disabled | Hermes defaults | Hermes disabled toolsets; see [ENG.md](ENG.md#built-in-tools) |
+| Prompt cache lifetime | 1 hour | 5 minutes (Hermes default) | Config `prompt_caching.cache_ttl` |
 | Repeated failures / no progress | Hard stop after 2 identical failures or 3 same-tool failures | Same | Hermes loop guard |
 
 The validator treats eng's numbers as **fleet maxima**: another agent may be
@@ -103,6 +105,10 @@ guard:
 - accepts `output_config` only with adaptive-thinking `effort` and a
   `json_schema` response `format` (Hermes's session-title call uses one; it
   constrains the answer's shape and is billed as ordinary tokens);
+- forwards prompt-cache `cache_control` markers unchanged, including eng's
+  1-hour `{"type": "ephemeral", "ttl": "1h"}`, which needs no beta header; the
+  guard sends its own fixed headers, so no client `anthropic-beta` header
+  reaches the provider;
 - records each completed call's usage and USD cost.
 
 Images and documents in messages are allowed; they are accounted like any
@@ -114,9 +120,22 @@ survives a failure, and a restart or redeploy in the middle of a request is
 safe. Parallel requests are allowed: separate Slack conversations and
 auxiliary calls run concurrently.
 
-Accounting uses the standard rates: Opus 5 $5/$25, Sonnet 5 $2/$10 and Haiku
-4.5 $1/$5 per million input/output tokens, with cache writes at 2x input and
-cache reads at 0.1x. Each call logs one metadata-only line:
+Accounting uses the standard rates from
+[Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing),
+per million tokens:
+
+| Model | Input | Output | 5-minute cache write | 1-hour cache write | Cache read |
+| --- | --- | --- | --- | --- | --- |
+| Opus 5 | $5 | $25 | $6.25 | $10 | $0.50 |
+| Sonnet 5 | $2 | $10 | $2.50 | $4 | $0.20 |
+| Haiku 4.5 | $1 | $5 | $1.25 | $2 | $0.10 |
+
+Cache writes are priced by lifetime from the response's
+`usage.cache_creation` split (`ephemeral_5m_input_tokens`,
+`ephemeral_1h_input_tokens`); writes a response reports only as a
+`cache_creation_input_tokens` total are priced at the 1-hour rate, so the
+record never understates. Each call's cost is exact and stored rounded up to
+the microdollar. Each call logs one metadata-only line:
 
 ```
 [cost-guard] usd=<this call> today_usd=<UTC day total> model=<model id>
@@ -187,7 +206,9 @@ the full 120,000-token window.
 
 - [Hermes config defaults](https://github.com/NousResearch/hermes-agent/blob/v2026.8.27/hermes_cli/config_defaults.py)
 - [Hermes automatic review](https://github.com/NousResearch/hermes-agent/blob/v2026.8.27/agent/background_review.py)
-- [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing): standard Opus 5 $5/$25, Sonnet 5 $2/$10 and Haiku 4.5 $1/$5 per million input/output tokens; cache multipliers.
+- [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing): standard per-million-token rates for Opus 5, Sonnet 5 and Haiku 4.5, including 5-minute (1.25x input) and 1-hour (2x input) cache writes and cache reads (0.1x).
+- [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#1-hour-cache-duration): the 1-hour lifetime is `"ttl": "1h"` in `cache_control`, and usage reports writes per lifetime in `cache_creation`.
+- [Hermes prompt caching](https://github.com/NousResearch/hermes-agent/blob/v2026.8.27/agent/prompt_caching.py): `prompt_caching.cache_ttl: "1h"` adds `"ttl": "1h"` to every marker.
 
 CI verifies runtime integration against the built Hermes image. Unsupported
 hook APIs fail closed instead of silently enabling scheduled/review work.

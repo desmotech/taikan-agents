@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -154,6 +155,57 @@ def verify_tool_filters():
         print("MCP tool allowlists accepted; unlisted tools and resource/prompt utilities stay hidden.")
 
 
+def verify_prompt_cache():
+    """eng's first Slack request carries 1h cache markers and only eng's toolsets, and the guard admits it."""
+    driver = CostGuardDriver()
+    driver.server.token = LOCAL_KEY
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            path = guarded_home(home, f"http://127.0.0.1:{driver.server.server_port}")
+            config = yaml.safe_load(path.read_text())
+            config["mcp_servers"] = {}  # The check never contacts integrations.
+            path.write_text(yaml.safe_dump(config, sort_keys=False))
+            shutil.copy(ROOT / "souls/eng.md", Path(home) / "SOUL.md")
+            from hermes_cli.config import load_config
+            from hermes_cli.tools_config import _get_platform_tools
+            from run_agent import AIAgent
+
+            config = load_config()
+            agent = AIAgent(model="claude-opus-5", provider="anthropic", base_url=os.environ["ANTHROPIC_BASE_URL"],
+                            api_key=LOCAL_KEY, platform="slack", quiet_mode=True, max_tokens=16384,
+                            enabled_toolsets=sorted(_get_platform_tools(config, "slack")),
+                            disabled_toolsets=config["agent"]["disabled_toolsets"])
+            agent.run_conversation(user_message="Is checkout healthy?")
+            [body] = [b for b in driver.generation_calls() if b["model"] == "claude-opus-5"]
+            markers = []
+
+            def collect(item):
+                if isinstance(item, dict):
+                    if "cache_control" in item:
+                        markers.append(item["cache_control"])
+                    for value in item.values():
+                        collect(value)
+                elif isinstance(item, list):
+                    for value in item:
+                        collect(value)
+
+            collect(body)
+            assert markers and all(m == {"type": "ephemeral", "ttl": "1h"} for m in markers), markers
+            tools = {t["name"] for t in body["tools"]}
+            assert {"terminal", "process", "read_file", "write_file", "patch", "search_files", "memory",
+                    "todo"} <= tools, sorted(tools)
+            disabled = {"skills_list", "skill_view", "skill_manage", "execute_code", "clarify", "delegate_task",
+                        "cronjob"}
+            assert not tools & disabled, sorted(tools & disabled)
+            system = "".join(block["text"] for block in body["system"])
+            assert "<available_skills>" not in system
+            assert "claude-opus-5" in [model for model, _ in driver.rows()]
+            print(f"eng's first request: {len(markers)} 1h cache markers, {len(tools)} tools, "
+                  f"{len(system)} system characters; the guard admitted and accounted it.")
+    finally:
+        driver.close()
+
+
 def verify_product_init():
     with tempfile.TemporaryDirectory() as home:
         os.environ["HERMES_HOME"] = home
@@ -257,7 +309,8 @@ def main():
 
 
 CHECKS = {"--product-init": verify_product_init, "--title-generation": verify_title_generation,
-          "--sentry-plugin": verify_sentry_plugin, "--tool-filters": verify_tool_filters}
+          "--sentry-plugin": verify_sentry_plugin, "--tool-filters": verify_tool_filters,
+          "--prompt-cache": verify_prompt_cache}
 
 
 if __name__ == "__main__":

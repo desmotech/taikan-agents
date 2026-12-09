@@ -6,11 +6,13 @@ and, when the supervisor runs as root, a separate unprivileged user, so it
 cannot read the key from this process's /proc environment or memory.
 Spending is capped by the Anthropic workspace limit, not here: the ledger
 records what each call cost so spend is visible per UTC day and model.
-Amounts are integer microdollars.
+Amounts are stored as integer microdollars, rounded up.
 """
 
+import collections
 import contextlib
 import datetime as dt
+from decimal import ROUND_CEILING, Decimal
 import hmac
 import http.client
 import json
@@ -28,9 +30,24 @@ from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-# Reviewed standard API rates, USD / million tokens (2026-09-22).
-# Cache writes are recorded at the 1-hour (2x input) rate, reads at 0.1x.
-RATES = {"claude-opus-5": (5, 25), "claude-sonnet-5": (2, 10), "claude-haiku-4-5": (1, 5)}
+Rates = collections.namedtuple("Rates", "input output write_5m write_1h read")
+
+
+def usd_per_mtok(*prices):
+    return Rates(*map(Decimal, prices))
+
+
+# Standard-tier USD per million tokens from Anthropic's pricing page
+# (https://platform.claude.com/docs/en/about-claude/pricing): input, output,
+# 5-minute cache write (1.25x input), 1-hour cache write (2x input) and cache
+# read (0.1x input). Cache multipliers differ between model families, so an
+# admitted model needs its own reviewed row.
+RATES = {
+    "claude-opus-5": usd_per_mtok("5", "25", "6.25", "10", "0.50"),
+    "claude-sonnet-5": usd_per_mtok("2", "10", "2.50", "4", "0.20"),
+    "claude-haiku-4-5": usd_per_mtok("1", "5", "1.25", "2", "0.10"),
+}
+MICRO = Decimal(1_000_000)
 MAX_OUTPUT = 16_384
 MAX_BODY = 32_000_000
 UPSTREAM_TIMEOUT = 600
@@ -101,16 +118,25 @@ def valid_output_config(config):
 
 
 def usage_cost(model, usage):
-    """Microdollars for a usage block, or None if it lacks integer token counts."""
-    if not isinstance(usage, dict) or not all(integer(usage.get(k)) for k in ("input_tokens", "output_tokens")):
+    """Exact USD for a usage block, or None if it lacks integer token counts.
+
+    Cache writes are priced by TTL from usage.cache_creation. Writes that split
+    does not attribute (a block carrying only cache_creation_input_tokens) are
+    priced at the 1-hour rate, the higher one, so the ledger never understates.
+    """
+    if not isinstance(usage, dict) or not isinstance(usage.get("cache_creation") or {}, dict):
         return None
-    writes = usage.get("cache_creation_input_tokens") or 0
-    reads = usage.get("cache_read_input_tokens") or 0
-    if not integer(writes) or not integer(reads):
+    split = usage.get("cache_creation") or {}
+    counts = (usage.get("input_tokens"), usage.get("output_tokens"),
+              usage.get("cache_creation_input_tokens") or 0, usage.get("cache_read_input_tokens") or 0,
+              split.get("ephemeral_5m_input_tokens") or 0, split.get("ephemeral_1h_input_tokens") or 0)
+    if not all(integer(count) for count in counts):
         return None
-    ip, op = RATES[model]
-    return (usage["input_tokens"] * ip + usage["output_tokens"] * op
-            + writes * ip * 2 + (reads * ip + 9) // 10)
+    inputs, outputs, writes, reads, writes_5m, writes_1h = counts
+    writes_1h += max(writes - writes_5m - writes_1h, 0)
+    rate = RATES[model]
+    return (inputs * rate.input + outputs * rate.output + writes_5m * rate.write_5m
+            + writes_1h * rate.write_1h + reads * rate.read) / MICRO
 
 
 class Ledger:
@@ -135,16 +161,17 @@ class Ledger:
             db.close()
 
     def record(self, model, usage, day=None):
-        """Store one call; returns (call cost, UTC day total) or None if usage is unusable."""
+        """Store one call; returns (call cost, UTC day total) in microdollars, or None if usage is unusable."""
         cost = usage_cost(model, usage)
         if cost is None:
             return None
+        micro = int((cost * MICRO).to_integral_value(rounding=ROUND_CEILING))
         day = day or dt.datetime.now(dt.timezone.utc).date().isoformat()
         with self.connect() as db:
             db.execute("INSERT INTO calls(day,model,usd_micro,usage) VALUES(?,?,?,?)",
-                       (day, model, cost, json.dumps(usage, sort_keys=True)))
+                       (day, model, micro, json.dumps(usage, sort_keys=True)))
             today = db.execute("SELECT SUM(usd_micro) FROM calls WHERE day=?", (day,)).fetchone()[0]
-        return cost, today
+        return micro, today
 
 
 class AnthropicUpstream:

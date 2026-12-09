@@ -4,12 +4,13 @@ import stat
 import tempfile
 import time
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
 from cost_guard_driver import CostGuardDriver
 import cost_guard
-from cost_guard import Denied, child_environment, hand_over_volume, private_directory, start_db_gateway
+from cost_guard import Denied, child_environment, hand_over_volume, private_directory, start_db_gateway, usage_cost
 
 
 class CostGuardTests(unittest.TestCase):
@@ -48,8 +49,59 @@ class CostGuardTests(unittest.TestCase):
     def test_opus_uses_reviewed_rates_including_cache(self):
         self.driver.upstream.usage.update(cache_creation_input_tokens=1000, cache_read_input_tokens=10001)
         self.assertEqual(self.driver.post({"model": "claude-opus-5"})[0], 200)
-        # 1000*5 input + 100*25 output + 1000*5*2 cache write + ceil(10001*5/10) cache read
+        # 1000*$5 input + 100*$25 output + 1000*$10 unattributed write at the 1h rate
+        # + 10001*$0.50 read, per million tokens, rounded up to a microdollar.
         self.assertEqual(self.driver.rows(), [("claude-opus-5", 22501)])
+
+    # Eng's first Opus call of a Slack message on a 5-minute cache, as the
+    # provider reported it; Sentry priced that call at $0.17394125.
+    COLD_5M_USAGE = {
+        "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 26877},
+        "cache_creation_input_tokens": 26877, "cache_read_input_tokens": 0, "inference_geo": "global",
+        "input_tokens": 2, "output_tokens": 238, "output_tokens_details": {"thinking_tokens": 145},
+        "service_tier": "standard", "speed": "standard",
+    }
+
+    def test_five_minute_cache_writes_are_priced_at_one_and_a_quarter_input(self):
+        self.assertEqual(usage_cost("claude-opus-5", self.COLD_5M_USAGE), Decimal("0.17394125"))
+        self.driver.upstream.usage = self.COLD_5M_USAGE
+        self.assertEqual(self.driver.post({"model": "claude-opus-5"})[0], 200)
+        self.assertEqual(self.driver.rows(), [("claude-opus-5", 173942)])
+
+    def test_one_hour_cache_writes_are_priced_at_twice_input(self):
+        usage = {**self.COLD_5M_USAGE, "cache_creation": {"ephemeral_1h_input_tokens": 26877,
+                                                          "ephemeral_5m_input_tokens": 0}}
+        # 2*$5 + 26877*$10 + 238*$25 per million tokens.
+        self.assertEqual(usage_cost("claude-opus-5", usage), Decimal("0.27473"))
+        # Haiku: 2*$1 + 238*$5 + 200*$1.25 (5m) + (100 + 50 unattributed)*$2 (1h).
+        mixed = {**usage, "cache_creation_input_tokens": 350,
+                 "cache_creation": {"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 200}}
+        self.assertEqual(usage_cost("claude-haiku-4-5", mixed), Decimal("0.001742"))
+
+    # Hermes's first Opus request of a Slack message with prompt_caching.cache_ttl
+    # "1h" (pinned Hermes, native Anthropic adapter), text and tools shortened.
+    ONE_HOUR = {"type": "ephemeral", "ttl": "1h"}
+    ONE_HOUR_CACHE_REQUEST = {
+        "model": "claude-opus-5", "max_tokens": 16384, "stream": True,
+        "thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": "high"},
+        "tool_choice": {"type": "auto"},
+        "tools": [{"name": "terminal", "description": "Execute shell commands.",
+                   "input_schema": {"type": "object", "properties": {"command": {"type": "string"}},
+                                    "required": ["command"]}}],
+        "system": [{"type": "text", "text": "# eng\n\nYou are eng.", "cache_control": ONE_HOUR},
+                   {"type": "text", "text": "Conversation started: Wednesday", "cache_control": ONE_HOUR}],
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Is checkout healthy?", "cache_control": ONE_HOUR}]}],
+    }
+
+    def test_one_hour_cache_request_is_forwarded_unchanged_and_accounted(self):
+        self.driver.upstream.usage = {**self.COLD_5M_USAGE, "cache_creation": {
+            "ephemeral_1h_input_tokens": 26877, "ephemeral_5m_input_tokens": 0}}
+        status, _, _ = self.driver.post(self.ONE_HOUR_CACHE_REQUEST)
+        self.assertEqual(status, 200)
+        [body] = self.driver.generation_calls()
+        self.assertEqual(body, {**self.ONE_HOUR_CACHE_REQUEST, "service_tier": "standard_only"})
+        self.assertEqual(self.driver.rows(), [("claude-opus-5", 274730)])
 
     def test_output_is_clamped_and_standard_tier_forced(self):
         self.assertEqual(self.driver.post({"max_tokens": 100000})[0], 200)
