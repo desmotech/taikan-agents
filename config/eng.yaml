@@ -39,8 +39,10 @@ model:
 # taikan is the production API's agent endpoint: it can only propose writes
 # for a platform admin to approve in the admin app, and read their status.
 #
-# Every advertised tool schema is sent with every model call, so the large
-# servers carry an allowlist (tools.include: exact MCP tool names). A tool a
+# Hermes defers every MCP tool behind its tool_search bridge: each call carries
+# one listing line per allowlisted tool, and a full schema enters the context
+# only when eng asks for it. The allowlists (tools.include: exact MCP tool
+# names) keep that listing short and the write surface reviewed; a tool a
 # server adds later stays hidden until it is listed here. resources/prompts:
 # false drops Hermes's generated resource and prompt tools. See docs/ENG.md.
 mcp_servers:
@@ -114,6 +116,10 @@ mcp_servers:
       Authorization: "Bearer ${TAIKAN_DB_MCP_TOKEN}"
     enabled: true
     timeout: 60
+    # The gateway's MCP SDK advertises empty resource and prompt catalogs.
+    tools:
+      resources: false
+      prompts: false
   taikan:
     url: "https://api.taikan.fit/agent/mcp"
     headers:
@@ -128,7 +134,19 @@ agent:
   max_turns: 40
   run_budget_seconds: 1800
   reasoning_effort: high
-  disabled_toolsets: [delegation, cronjob]
+  # Toolsets eng's work does not use; their schemas and Hermes's matching
+  # prompt guidance would ride on every call. `browser` stays enabled because
+  # disabling it also removes web_search; its own tools stay hidden while the
+  # agent-browser CLI is not installed. `vision` stays: Hermes routes Slack
+  # images for Opus 5 as text descriptions, and vision_analyze is how eng
+  # takes a closer look. See docs/ENG.md#built-in-tools.
+  disabled_toolsets: [delegation, cronjob, skills, code_execution, clarify, computer_use,
+                      image_gen, tts, kanban]
+
+# Cached prefixes live for an hour instead of five minutes: a write costs 2x
+# input instead of 1.25x, and later messages within the hour read it at 0.1x.
+prompt_caching:
+  cache_ttl: "1h"
 
 # Side-calls otherwise inherit Opus; keep them on Haiku.
 auxiliary:

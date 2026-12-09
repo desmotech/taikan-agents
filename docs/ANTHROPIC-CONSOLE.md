@@ -65,7 +65,8 @@ rewrite the env-file value second (`scripts/bootstrap.sh <bot>`, then `scripts/d
 | Claude Sonnet 5    | `claude-sonnet-5`  | $2           | $10           | product, analyst, marketing, scout |
 | Claude Haiku 4.5   | `claude-haiku-4-5` | $1           | $5            | ops, release, mobile, eng auxiliary side-calls, all compression |
 
-Cache writes bill at 2x the input rate and cache reads at 0.1x. The guard
+Cache writes bill at 1.25x the input rate for the 5-minute lifetime and 2x for
+the 1-hour lifetime eng uses; cache reads bill at 0.1x. The guard
 admits only these reviewed model IDs. Real Hermes client routing is
 checked offline in CI; a paid task and provider-billing reconciliation remain
 activation checks. See [pricing](https://platform.claude.com/docs/en/about-claude/pricing).

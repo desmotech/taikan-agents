@@ -18,6 +18,8 @@ contract; [the config](../config/eng.yaml) declares its integrations.
   entries, plus `prod`: a read-only production database gateway run by the
   supervisor. The large servers advertise only an allowlisted subset of their
   tools ([tool allowlists](#tool-allowlists)).
+- A one-hour prompt cache and only the built-in toolsets eng's work uses
+  ([prompt cache](#prompt-cache), [built-in tools](#built-in-tools)).
 - Sentry Agent Monitoring of eng itself: every turn, model call and tool call
   is traced to Sentry when `SENTRY_DSN` is set
   ([Sentry agent monitoring](#sentry-agent-monitoring)).
@@ -225,13 +227,75 @@ mcp__prod__…` span, not nested under it.
 Without `SENTRY_DSN`, or if the SDK fails to start, eng and the gateway run
 unchanged. The plugin's hooks never raise and never block a turn.
 
+## Prompt cache
+
+Eng caches its prompt prefix for an hour instead of Hermes's default five
+minutes (`prompt_caching.cache_ttl: "1h"` in [the config](../config/eng.yaml)).
+Hermes then marks every cache breakpoint of an Opus request (the static system
+prefix, the whole system prompt and the latest message; the tools array is
+part of the cached prefix) `{"type": "ephemeral", "ttl": "1h"}`. The 1-hour
+lifetime needs no beta header
+([Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#1-hour-cache-duration)),
+and the cost guard forwards the markers unchanged.
+
+On Opus 5 a 1-hour cache write costs $10 per million tokens instead of $6.25,
+and a read $0.50. The fixed prefix (system prompt plus tool definitions) is
+about 18,600 tokens, so the first message of an hour pays about $0.19 to write
+it and each further message within the hour about $0.01 to read it, instead of
+writing it again. Every call's new tokens are also written at the 1-hour
+rate. For a typical four-call message, one alone in its hour costs about
+$0.30 instead of $0.21 on the 5-minute cache, a second within the hour about
+breaks even, and each later one saves about $0.08. Follow-ups in the same
+thread also keep their history cached. Auxiliary Haiku calls are not cached.
+
+Sentry's cost figures cannot tell the lifetimes apart: the `chat` spans carry
+one cache-write count, which Sentry prices as 5-minute writes. Compare 1-hour
+writes against the cost guard's ledger, which prices each lifetime from the
+provider's usage split.
+
+To go back, set `cache_ttl: "5m"` (or remove the key) and deploy; `off`
+disables caching entirely.
+
+## Built-in tools
+
+Every built-in tool schema, and the Hermes prompt guidance that comes with
+some toolsets, is sent with every model call. Eng keeps only what its work
+uses; `agent.disabled_toolsets` in [the config](../config/eng.yaml) removes
+the rest.
+
+| Toolset | Tools | Eng | Why |
+| --- | --- | --- | --- |
+| `terminal`, `file` | `terminal`, `process`, `read_file`, `write_file`, `patch`, `search_files` | Kept | Code, checkouts, tests, `gh`, `git`. |
+| `memory`, `todo`, `session_search` | `memory`, `todo`, `session_search` | Kept | Task continuity, planning within a task, recalling earlier conversations. |
+| `web` | `web_search`, `web_extract` | Kept | Vendor status pages, changelogs and library documentation during an incident. |
+| `vision` | `vision_analyze` | Kept | Hermes hands Slack images to Opus 5 as text descriptions; this is how eng looks closer at a screenshot. |
+| `browser` | `browser_*` | Not disabled | Disabling it also removes `web_search`. Its own tools stay hidden while the `agent-browser` CLI is not installed. |
+| `skills` | `skills_list`, `skill_view`, `skill_manage` | Disabled | Eng must not create or maintain skills. Removing the toolset also removes the 7,700-character skills index and Hermes's instructions to create and patch skills from every call. |
+| `code_execution` | `execute_code` | Disabled | Duplicates the terminal; programmatic tool fan-out works against eng's bounded-evidence rules. |
+| `clarify` | `clarify` | Disabled | Eng asks in its reply and ends the turn, which is how it waits for Saar. |
+| `delegation`, `cronjob` | `delegate_task`, `cronjob` | Disabled | Required off for every agent ([cost controls](COST-CONTROLS.md)). |
+| `computer_use`, `image_gen`, `tts`, `kanban` | | Disabled | No engineering use; hidden today only because their requirements are missing. |
+
+Measured offline from the request Hermes sends for eng's first Slack message
+(eng's skills, memory and MCP schema cache, fake provider): the system prompt
+went from 31,737 to 17,137 characters (soul 15,549 to 11,201; Hermes's own
+sections 16,188 to 5,936), the built-in tool definitions from 29,287 to 21,723,
+and the MCP bridge (below) from 11,461 to 11,164.
+
+To re-enable a toolset, remove it from `agent.disabled_toolsets` and deploy;
+the runtime check in `scripts/verify_runtime.py` (`--prompt-cache`) lists the
+tools that must stay absent and needs the same change.
+
 ## Tool allowlists
 
-Every advertised tool schema is sent with every model call. Unfiltered, eng
-advertised 268 MCP tools (112,621 bytes of tool schemas per call); with the
-allowlists in [the config](../config/eng.yaml) it advertises 108 (38,149
-bytes), measured from eng's own MCP schema cache with Hermes's registration
-code. Built-in Hermes tools come on top of both figures.
+Hermes's `tool_search` defers every MCP tool: the model sees three bridge
+tools (`tool_search`, `tool_describe`, `tool_call`) whose description lists
+each allowlisted tool by name with a short description, and a full schema
+enters the context only when eng asks for it. Unfiltered, eng registered 268
+MCP tools (112,621 bytes of schemas); with the allowlists in
+[the config](../config/eng.yaml) it registers 104, and the bridge with its
+listing is about 11,200 characters per call. The allowlists keep that listing
+short and the write surface reviewed.
 
 | Server | Advertised | Kept |
 | --- | --- | --- |
@@ -239,7 +303,8 @@ code. Built-in Hermes tools come on top of both figures.
 | Linear | 66 → 18 | Issue search, read, create and update (`save_issue`), comments, projects, milestones, cycles, labels and statuses, users and teams, `extract_images`. No documents, releases, labels or project writes, sharing. |
 | GitHub | 50 → 31 | Repository, file, commit, branch, tag, release, issue and PR reads and search; `create_branch`, `create_or_update_file`, `push_files`, `create_pull_request`, `update_pull_request`, `update_pull_request_branch`, `merge_pull_request`, PR reviews and comments. No repository creation, forks, file deletion, issue writes. |
 | Render | 56 → 16 | Workspaces, services, deploys, events, logs, metrics, Postgres and Key Value details. Nothing that creates, changes, suspends, deploys or runs; no `list_environment_variables` (it returns secret values) or `query_render_postgres`. |
-| PostHog, prod, Taikan | unchanged | 5, 8 and 2 tools. |
+| prod | 8 → 4 | The four `db_*` tools; the gateway's empty resource and prompt catalogs are dropped. |
+| PostHog, Taikan | unchanged | 5 and 2 tools. |
 
 To change a list, edit `mcp_servers.<server>.tools.include` in
 [config/eng.yaml](../config/eng.yaml) with the server's exact tool names

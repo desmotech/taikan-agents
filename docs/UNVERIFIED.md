@@ -61,12 +61,11 @@ safe default I used. None is a silent guess.
    the official Docker image (`-e` overrides `.env`). Here both hold the same
    values, written from the same env file, so it cannot matter.
 
-7. **Toolset names for `agent.disabled_toolsets`.** The reference page lists
-   them but I did not verify each name, so no toolsets are disabled in any
-   config. Restrictions are enforced by the souls and by which tokens each
-   service has. If you want `marketing` to have no terminal, that key is where
-   it goes, once the name is confirmed at
-   https://hermes-agent.nousresearch.com/docs/reference/toolsets-reference.
+7. **Toolset names for `agent.disabled_toolsets`.** Resolved for the pinned
+   Hermes: the names come from its `toolsets.py`, and eng's offline runtime
+   check asserts the disabled tools are absent from its first request. Other
+   agents disable only `delegation` and `cronjob`; restrictions beyond that
+   are enforced by the souls and by which tokens each service has.
 
 8. **Fleet Slack activation.** Native Hermes Slack requires both bot and
     app-level Socket Mode tokens; the entrypoint validates both and an owner
